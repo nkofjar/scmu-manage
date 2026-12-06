@@ -41,6 +41,15 @@ test('mixed units are kept separate, blank quantities remain unknown and zero is
  const data=service.normalize({header:{},rows:[{containerNumber:'C',recipients:['A','a','B'],quantities:[{unit:'KOLI',quantity:0},{unit:'DUS',quantity:null}]},{containerNumber:'D',recipients:[],quantities:[{unit:'DUS',quantity:3}]}]});assert.deepEqual(data.rows[0].recipients,['A','B']);assert.deepEqual(service.totals(data.rows),[{unit:'KOLI',quantity:0},{unit:'DUS',quantity:null}]);
  for(const rows of [[],[{recipients:[],quantities:[]}],[{recipients:['A'],quantities:[{unit:'KOLI',quantity:-1}]}],[{recipients:['A'],quantities:[{unit:'KOLI',quantity:1},{unit:'KOLI',quantity:2}]}]])assert.throws(()=>service.normalize({header:{},rows}));
 });
+test('workbook presents recipient names only while parsed and saved summary inputs stay complete',async()=>{
+ const recipients=['NOVI JL HUSEIN PALELA DPN HOKY MART HP 081234567890','HENDRIK DIANTAR KE SOTA HUB BPK HP 081234567890','FARID / PICE SIRY PORY – JLN. M. WIRATNO NO 7','ANNA-MARIA / JEAN - PAUL'];
+ const rows=service.summarizeParsed({groups:recipients.map(recipientName=>({containerNumber:'C1',sealNumber:'007',recipientName,recipientAddress:'Alamat asli',recipientPhone:'081234567890',instructions:'Instruksi asli',items:[{packages:2,packageUnit:'KOLI'}]}))});
+ assert.deepEqual(rows[0].recipients,recipients,'automatic summary is still a complete editable source');
+ const data={sourceName:'PL.xlsx',...service.normalize({header:{},rows}),totals:service.totals(rows)},before=structuredClone(data);
+ const book=await service.workbook(data),roundtrip=new ExcelJS.Workbook();await roundtrip.xlsx.load(await book.xlsx.writeBuffer());
+ assert.equal(roundtrip.getWorksheet('Ringkasan PL Mitra').getCell('C7').value,'NOVI\nHENDRIK\nFARID / PICE SIRY PORY\nANNA-MARIA / JEAN - PAUL');
+ assert.equal(roundtrip.getWorksheet('Ringkasan PL Mitra').getCell('D7').value,'8 KOLI');assert.deepEqual(data,before);
+});
 test('Excel output is source-labelled, repeats print headings and keeps formula-like text literal',async()=>{
  const data={sourceName:'Original.xlsx',header:{partnerName:'=HYPERLINK("x")'},rows:[{containerNumber:'C',sealNumber:'001',recipients:Array.from({length:30},(_,i)=>'Penerima '+i+' '+'.'.repeat(80)),quantities:[{unit:'KOLI',quantity:null}],notes:'Catatan panjang '.repeat(65)}],totals:[{unit:'KOLI',quantity:null}],reviewedByName:'Admin',reviewedAt:'2026-10-28T01:00:00Z'};const book=await service.workbook(data),sheet=book.getWorksheet('Ringkasan PL Mitra');assert.equal(sheet.pageSetup.orientation,'portrait');assert.equal(sheet.pageSetup.printTitlesRow,'1:6');assert.match(sheet.getCell('A3').value,/Berdasarkan Packing List mitra/);assert.match(sheet.getCell('A4').value,/=HYPERLINK/);assert.equal(sheet.getCell('A4').type,ExcelJS.ValueType.String);assert(sheet.rowCount>9);assert(service.chunks(data.rows[0].recipients).length>1);const notes=[];for(let r=7;r<=sheet.rowCount-2;r++)notes.push(sheet.getCell('E'+r).value||'');assert.equal(notes.join('').replace(/\n/g,''),data.rows[0].notes);assert(notes.filter(Boolean).length>1);
 });

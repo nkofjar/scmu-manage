@@ -6,7 +6,7 @@ import VoyagePacking from './VoyagePacking';
 import ShipmentTrashDialog from './ShipmentTrashDialog';
 import { useAuth } from '../../context/AuthContext';
 import { PageHeader, Button, Modal } from '../../components/common';
-import { DataTable, Notice, usePagedResource } from '../../components/jpt/Workspace';
+import { DataTable, Notice, usePagedResource , TableToolbar} from '../../components/jpt/Workspace';
 import { usePageQuery } from '../../components/Layout/PageNavigation';
 import { useBL } from '../../i18n/bl.mjs';
 import { formatDate } from '../../utils/format.mjs';
@@ -41,7 +41,7 @@ function UnifiedRegister({trash=false}) {
   {key:'vesselName',label:'Kapal & Voyage',width:'19%',render:row=><><span>{row.vesselName||'—'}</span><p className="table-subtext">{t('Voyage')}: {row.voyageNumber||'—'}</p></>},
   {key:'route',label:'Rute',width:'16%',render:row=><><span>{row.portOfLoading||'—'}</span><p className="table-subtext">→ {row.portOfDischarge||'—'}</p></>},
   {key:'containers',label:'Kontainer',width:'12%',render:row=><ContainerCount row={row} t={t}/>},
-  {key:'dates',label:'Keluar / Masuk',width:'15%',render:row=><><p>{row.register?.departureDate?formatDate(row.register.departureDate,locale):'—'}</p><p className="table-subtext">{row.register?.arrivalDate?formatDate(row.register.arrivalDate,locale):'—'}</p></>},
+  {key:'dates',label:'Keluar / Masuk',width:'15%',render:row=><RegisterDates row={row} locale={locale}/>},
   {key:'documents',label:'Dokumen',width:'15%',render:row=>{const flags=registerDocumentAvailability(row);return <Link className="flex flex-wrap gap-1" aria-label={`${t('Dokumen')} ${row.billNumber}`} to={`/bl-register/${row.id}?tab=summary`}>{[['B/L',flags.billOfLading],['PL',flags.packingList]].map(([label,ready])=><span key={label} className={`table-pill ${ready?'table-pill-ready':'table-pill-pending'}`}>{label}: {t(ready?'Ada':'Belum ada')}</span>)}</Link>;}},
   {key:'actions',label:'Tindakan',width:160,items:[
    {key:'view',label:'Detail',href:row=>`/bl-register/${row.id}`},
@@ -55,7 +55,7 @@ function UnifiedRegister({trash=false}) {
  const activeChips=chipDefs.filter(([key])=>(!trash||key!=='archived')&&filters[key]&&!(key==='documents'&&filters[key]==='ALL')&&!(key==='archived'&&filters[key]==='active')).map(([key,label])=>({key,label,value:key==='documents'?documentOptions.find(([value])=>value===filters[key])?.[1]||filters[key]:filters[key]}));
  const advancedCount=advancedKeys.filter(key=>filters[key]&&!(key==='archived'&&filters[key]==='active')).length;
  return <div className="space-y-5" data-bl-register>
-  <PageHeader className="flex-col gap-4 xl:flex-row" title={t(trash?'Sampah pengiriman':'Pengiriman')} subtitle={t(trash?'Pengiriman yang dihapus tetap menyimpan dokumen dan riwayat, serta dapat dipulihkan.':'Kelola dokumen, kontainer, dan operasional setiap pengiriman.')} action={<div className="flex flex-wrap gap-2">{trash?<Link className="btn btn-secondary px-4 py-2 rounded-lg text-sm" to="/bl-register">{t('Kembali ke Pengiriman')}</Link>:<><Link className="btn btn-secondary px-4 py-2 rounded-lg text-sm" to="/bl-register/trash">{t('Sampah')}</Link><DocumentBatch onSaved={()=>resource.reload()}/></>}</div>}/>
+  <PageHeader className="flex-col gap-4 xl:flex-row" title={t(trash?'Sampah pengiriman':'Pengiriman')} subtitle={t(trash?'Pengiriman yang dihapus tetap menyimpan dokumen dan riwayat, serta dapat dipulihkan.':'Kelola dokumen, kontainer, dan operasional setiap pengiriman.')} action={<div className="flex flex-wrap gap-2">{trash?<Link className="btn btn-secondary px-4 py-2 rounded-lg text-sm" to="/bl-register">{t('Kembali ke Pengiriman')}</Link>:<><Link className="btn btn-secondary px-4 py-2 rounded-lg text-sm" to="/bl-register/trash">{t('Sampah')}</Link></>}</div>}/>
   {voyagePacking&&<VoyagePacking filters={filters} onClose={()=>setVoyagePacking(false)} onSaved={()=>resource.reload()}/>}
   {trash?<p className="card p-4 text-sm">{resource.pagination?.total??resource.data?.total??0} {t('pengiriman di Sampah')}</p>:<RegisterStats summary={resource.data?.summary} loading={resource.loading} compact/>}
   {success&&<p role="status" className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm text-emerald-500">{t(success)} {!trash&&<Link className="underline" to="/bl-register/trash">{t('Buka Sampah')}</Link>}</p>}
@@ -71,11 +71,11 @@ function UnifiedRegister({trash=false}) {
   </div>
   <details className="text-xs text-zinc-400"><summary className="cursor-pointer select-none hover:text-zinc-200">{t('Tentang data register dan ekspor')}</summary><p className="mt-2 max-w-4xl leading-5">{t('Excel memuat seluruh hasil, bukan hanya halaman ini. Kebutuhan Packing List mengikuti aturan mitra. Jumlah manual terpisah dari kontainer dan kolom 21 masih perlu dikonfirmasi.')}</p></details>
   <Notice message={error||resource.error}/>
-  <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-zinc-500">{t('Klik nomor B/L untuk melihat seluruh informasi pengiriman.')}</p><div className="flex flex-wrap items-center gap-2"><span className="text-xs text-zinc-500">{t('Urutan')}</span>
+  <TableToolbar action={!trash&&<DocumentBatch onSaved={()=>resource.reload()}/>}><p className="text-xs text-zinc-500">{t('Klik nomor B/L untuk melihat seluruh informasi pengiriman.')}</p><div className="flex flex-wrap items-center gap-2"><span className="text-xs text-zinc-500">{t('Urutan')}</span>
     <label><span className="sr-only">{t('Urutan')}</span><select className="input-field" aria-label={t('Urutan')} value={sortValue} onChange={event=>{const [sort,direction]=event.target.value.split(':');setQuery({sort,direction,page:null});}}>{sortOptions.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></label>
     {!trash&&<><Button variant="secondary" onClick={()=>setVoyagePacking(true)}>{t('Buat Packing List Pengiriman')}</Button>
     <Button variant="secondary" disabled={busy} onClick={()=>setExportOpen(true)}>{t('Ekspor')}</Button></>}
-  </div></div>
+  </div></TableToolbar>
   <div data-register-table data-register-view="summary"><DataTable columns={trash?[summaryColumns[0],summaryColumns[1],{key:'deletedAt',label:'Tanggal dihapus',render:row=>formatDate(row.trash?.deletedAt,locale)},{key:'deletedBy',label:'Dihapus oleh',render:row=>row.trash?.deletedByName||'—'},{key:'deleteReason',label:'Alasan penghapusan',render:row=><span className="break-words">{row.trash?.reason||'—'}</span>},summaryColumns.at(-1)]:summaryColumns} rows={resource.rows} pagination={resource.pagination} actionPlacement="row" mobileCards empty={trash?'Sampah pengiriman kosong.':'Belum ada pengiriman sesuai filter.'} emptyAction={activeChips.length>0?<Button variant="secondary" onClick={clearAll}>{t('Hapus filter')}</Button>:undefined}/></div>
   {trashAction&&<ShipmentTrashDialog key={trashAction.row.id} {...trashAction} onClose={()=>setTrashAction(null)} onDone={row=>{setSuccess(isRegisterDeleted(row)?'Pengiriman dipindahkan ke Sampah.':isRegisterArchived(row)?'Pengiriman dipulihkan ke arsip.':'Pengiriman dipulihkan ke daftar aktif.');resource.reload();}} onArchive={row=>{setTrashAction(null);setArchiving(row);}}/>}
   <Modal open={exportOpen} onClose={()=>!busy&&setExportOpen(false)} title={t('Ekspor pengiriman')} width="max-w-lg"><p className="text-sm text-zinc-400 mb-4">{t('Ekspor selalu memuat seluruh kolom data, sesuai cakupan yang dipilih.')}</p><div className="grid gap-3"><Button variant="secondary" disabled={busy||resource.loading} onClick={()=>{setExportOpen(false);exportFile('filtered');}}>{t('Ekspor hasil filter')}</Button><Button variant="secondary" disabled={busy} onClick={()=>{setExportOpen(false);exportFile('all');}}>{t('Ekspor seluruh register')}</Button></div></Modal>
@@ -83,6 +83,11 @@ function UnifiedRegister({trash=false}) {
   <Modal open={advancedOpen} onClose={()=>setAdvancedOpen(false)} title={t('Filter lainnya')} width="max-w-3xl" footer={<div className="flex flex-wrap justify-between gap-3"><Button variant="ghost" onClick={()=>setDraft({vessel:'',voyage:'',port:'',company:'',dateFrom:'',dateTo:'',archived:'active'})}>{t('Reset')}</Button><div className="flex gap-2"><Button variant="secondary" onClick={()=>setAdvancedOpen(false)}>{t('Batal')}</Button><Button onClick={applyAdvanced}>{t('Terapkan filter')}</Button></div></div>}><div className="grid sm:grid-cols-2 gap-4">{[['vessel','Kapal','text'],['voyage','Voyage','text'],['port','Pelabuhan asal','text'],['company','Perusahaan','text'],['dateFrom','Tanggal dibuat dari','date'],['dateTo','Tanggal dibuat sampai','date']].map(([key,label,type])=><label className="space-y-1" key={key}><span className="text-sm text-zinc-300">{t(label)}</span><input className="input-field" aria-label={t(label)} type={type} value={draft[key]||''} onChange={event=>setDraft(value=>({...value,[key]:event.target.value}))}/></label>)}{!trash&&<label className="space-y-1 sm:col-span-2"><span className="text-sm text-zinc-300">{t('Arsip')}</span><select className="input-field" aria-label={t('Arsip')} value={draft.archived||'active'} onChange={event=>setDraft(value=>({...value,archived:event.target.value}))}><option value="active">{t('Aktif')}</option><option value="archived">{t('Diarsipkan')}</option><option value="all">{t('Aktif dan arsip')}</option></select></label>}</div></Modal>
 
  </div>;
+}
+
+export function RegisterDates({row,locale}) {
+ const dates=row.effectiveRegisterDates??row.register;
+ return <><p>{dates?.departureDate?formatDate(dates.departureDate,locale):'—'}</p><p className="table-subtext">{dates?.arrivalDate?formatDate(dates.arrivalDate,locale):'—'}</p></>;
 }
 
 function ContainerCount({row,t}) {

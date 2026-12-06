@@ -7,7 +7,7 @@ const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal;ReactDOM.create
 const downloads=[];
 globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener:()=>{},removeEventListener:()=>{},createElement:()=>({click(){downloads.push({href:this.href,name:this.download});}})};
 globalThis.localStorage={getItem:()=>null,setItem:()=>{}};globalThis.window={localStorage,location:{href:'http://localhost'},addEventListener:()=>{},removeEventListener:()=>{}};
-const server=await createServer({root:fileURLToPath(new URL('../frontend',import.meta.url)),server:{middlewareMode:true,hmr:{port:0}},appType:'custom'});let mounted;
+const server=await createServer({envFile:false,configFile:false,root:fileURLToPath(new URL('../frontend',import.meta.url)),esbuild:{jsx:'automatic'},server:{middlewareMode:true,hmr:false},appType:'custom'});let mounted;
 try{
  const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx'),{AuthProvider}=await server.ssrLoadModule('/src/context/AuthContext.jsx');
  const {default:Journey}=await server.ssrLoadModule('/src/pages/Shipments/JourneyDetail.jsx');
@@ -24,6 +24,8 @@ try{
  const buttons=label=>mounted.root.findAllByType('button').filter(n=>text(n)===label);
  const click=async(label,index=0)=>{const b=buttons(label)[index];assert(b,'Missing '+label);assert(!b.props.disabled,'Disabled '+label);await act(async()=>b.props.type==='submit'?mounted.root.findByProps({id:b.props.form}).props.onSubmit({preventDefault(){}}):b.props.onClick());};
  await mount();
+ assert(!buttons('Lihat file B/L').length,'Vessel summary does not duplicate B/L file actions');
+ await click('Daftar B/L');
  await click('Lihat file B/L');
  assert(reads.some(r=>r.url==='/bl-register/a/files'),'Read originals for selected B/L');
  for(const f of blFiles)assert(JSON.stringify(mounted.toJSON()).includes(f.originalName),'Preserve '+f.category);
@@ -41,13 +43,13 @@ try{
  await mount();
  assert(!reads.some(r=>r.url==='/journeys/j/files'),'Normal summary does not load a document archive');
  assert(!mounted.root.findAll(n=>n.props['data-shipping-files']!==undefined).length);
- assert(!mounted.root.findByType('header').findAllByType('button').some(n=>text(n)==='Dokumen pengiriman'),'No duplicate header control');
- assert.deepEqual(mounted.root.findAll(n=>n.props.role==='tab').map(text),['Ringkasan & B/L','Dokumen pengiriman','Biaya','Riwayat']);
- await click('Dokumen pengiriman');
+ assert(!mounted.root.findByType('header').findAllByType('button').some(n=>text(n)==='Dokumen kapal'),'No duplicate header control');
+ assert.deepEqual(mounted.root.findAll(n=>n.props.role==='tab').map(text),['Ringkasan kapal','Daftar B/L','Dokumen kapal','Rekap biaya','Riwayat']);
+ await click('Dokumen kapal');
  assert(mounted.root.findAll(n=>n.props['data-shipping-files']!==undefined).length,'Documents tab opens shipping-only manager');
  assert(!mounted.root.findAll(n=>n.props.role==='dialog').length,'Document manager is inline, not a modal');
- assert(mounted.root.findAll(n=>n.props.role==='tab'&&n.props['aria-selected']&&text(n)==='Dokumen pengiriman').length,'Documents tab is selected');
- assert(!mounted.root.findAll(n=>n.props['data-journey-bill-actions']!==undefined).length,'Summary is not duplicated on documents tab');
+ assert(mounted.root.findAll(n=>n.props.role==='tab'&&n.props['aria-selected']&&text(n)==='Dokumen kapal').length,'Documents tab is selected');
+ assert(!mounted.root.findAll(n=>n.props['data-journey-bill-actions']!==undefined).length,'B/L actions are not duplicated on documents tab');
  const visible=JSON.stringify(mounted.toJSON());
  const table=mounted.root.findByProps({'data-shipping-files':true}).findByType('table');
  assert.deepEqual(table.findAllByType('th').map(text),['No.','Jenis dokumen','Nama file','B/L terkait','Tanggal unggah','Tindakan']);
@@ -62,12 +64,12 @@ try{
  await click('Unduh asli',5);assert.equal(downloads.at(-1).name,'old-admin.pdf');assert(reads.some(r=>r.url==='/journeys/j/files/old'&&r.options?.responseType==='blob'),'Historical administrative file still downloads its original endpoint');
  assert(!buttons('Hapus lampiran').length,'No duplicate generic delete manager');
  await mount('/shipments/j?shippingFiles=1');assert(mounted.root.findAll(n=>n.props['data-shipping-files']!==undefined).length,'Shipping deep link opens directly');
- assert(mounted.root.findAll(n=>n.props.role==='tab'&&n.props['aria-selected']&&text(n)==='Dokumen pengiriman').length,'Legacy link selects documents tab');
- await click('Ringkasan & B/L');assert(!mounted.root.findAll(n=>n.props['data-shipping-files']!==undefined).length,'Legacy query does not trap navigation');
- await click('Dokumen pengiriman');assert(mounted.root.findAll(n=>n.props['data-shipping-files']!==undefined).length,'Documents can reopen without remounting journey');
+ assert(mounted.root.findAll(n=>n.props.role==='tab'&&n.props['aria-selected']&&text(n)==='Dokumen kapal').length,'Legacy link selects documents tab');
+ await click('Ringkasan kapal');assert(!mounted.root.findAll(n=>n.props['data-shipping-files']!==undefined).length,'Legacy query does not trap navigation');
+ await click('Dokumen kapal');assert(mounted.root.findAll(n=>n.props['data-shipping-files']!==undefined).length,'Documents can reopen without remounting journey');
  journey.archived=true;await mount('/shipments/j?shippingFiles=1');assert(!mounted.root.findAllByType('input').some(n=>n.props.type==='file'),'Archived shipment shipping files remain read-only');await click('Lihat');
  assert(reads.some(r=>r.url==='/journeys/j/files/ship0'&&r.options?.responseType==='blob'));
- await mount();await click('Lihat file B/L');assert(buttons('Lihat').length,'Archived B/L originals remain accessible');assert.equal(writes.length,0);
+ await mount();await click('Daftar B/L');await click('Lihat file B/L');assert(buttons('Lihat').length,'Archived B/L originals remain accessible');assert.equal(writes.length,0);
  // Shipping upload uses the existing journey endpoint and authoritative version, never a financial category.
  journey.archived=false;let version=11,failRead=false,refreshFailure=false;
  api.get=async(url,options)=>{if(url==='/journeys/j/files'){if(failRead)throw Error('shipping read failed');return {data:{version,data:shipping}};}if(url==='/journeys/j'&&refreshFailure)throw Error('parent refresh failed');return baseGet(url,options);};

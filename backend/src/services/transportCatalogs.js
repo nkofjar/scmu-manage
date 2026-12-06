@@ -1,6 +1,6 @@
 const { fail, text, choice, audit } = require('./jpt');
 const { listPage } = require('./pagination');
-const UNITS = ['BL', 'CONTAINER', 'RIT', 'TON', 'DAY'];
+const UNITS = ['BL', 'CONTAINER', 'RIT', 'TON', 'DAY', 'DOCUMENT', 'FIXED'];
 const DEFINITIONS = {
   costs: { model: 'operatingCostType', fields: ['code', 'name', 'defaultUnit', 'isActive'], search: ['code', 'name'] },
   routes: { model: 'route', fields: ['name', 'originCity', 'originState', 'destCity', 'destState', 'distanceKm', 'estimatedDays', 'isActive'], search: ['name', 'originCity', 'destCity'] },

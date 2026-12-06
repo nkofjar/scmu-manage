@@ -24,7 +24,7 @@ async function save(tx,user,id,body){
  const source=normalize(body.source,bill),before=bill.registerData?.manualPacking;
  const changed=!before||!require('node:util').isDeepStrictEqual(normalize({...before,status:'DRAFT'},bill),normalize({...source,status:'DRAFT'},bill))||before.status!==source.status;
  const now=new Date().toISOString(),manual={...source,createdAt:before?.createdAt||now,createdById:before?.createdById||user.id,recordedAt:changed?now:before.recordedAt,recordedById:changed?user.id:before.recordedById,recordedByName:changed?user.name||user.id:before.recordedByName};
- const operational=workspace.operationalOf(bill);if(changed){operational.packing.headerStatus='DRAFT';await require('./internalPacking').invalidateHeaders(tx,user,bill);}
+ const operational=workspace.persistedOperationalOf(bill);if(changed){operational.packing.headerStatus='DRAFT';await require('./internalPacking').invalidateHeaders(tx,user,bill);}
  await tx.seaBill.update({where:{id},data:{registerData:JSON.parse(JSON.stringify({...bill.registerData,workflowVersion:2,manualPacking:manual,operational})),version:{increment:1}}});
  await audit(tx,user,'MANUAL_PACKING_SAVED','JobOrder',bill.jobId,{seaBillId:id,before:before||null,manual});
  return service.present(await service.get(tx,id));

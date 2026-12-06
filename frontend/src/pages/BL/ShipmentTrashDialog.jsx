@@ -5,7 +5,7 @@ import { Button } from '../../components/common';
 import { DetailModal, Notice } from '../../components/jpt/Workspace';
 import { useBL } from '../../i18n/bl.mjs';
 
-const counts = [['documents', 'Dokumen'], ['containers', 'Kontainer'], ['packingLists', 'Packing List terhubung'], ['driverBons', 'Bonrate sopir'], ['invoices', 'Invoice'], ['charges', 'Biaya / pendapatan'], ['payments', 'Pembayaran'], ['approvals', 'Pengajuan direktur']];
+const counts = [['documents', 'Dokumen'], ['containers', 'Kontainer'], ['packingLists', 'Packing List terhubung'], ['driverBons', 'Bonrate'], ['invoices', 'Invoice'], ['charges', 'Biaya / pendapatan'], ['payments', 'Pembayaran']];
 export default function ShipmentTrashDialog({ row, restore = false, onClose, onDone, onArchive }) {
   const { t } = useBL();
   const [context, setContext] = useState(null), [error, setError] = useState(''), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);

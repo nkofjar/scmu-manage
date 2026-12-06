@@ -1,5 +1,5 @@
 export function registerPayload(form) {
-  const keys = ['journeyId','version', 'billNumber', 'carrierName', 'vesselName', 'voyageNumber', 'portOfLoading', 'portOfDischarge', 'shipperName', 'consigneeName', 'notes', 'revisionNote','vesselId','voyageId','issueDate','onBoardDate','notifyPartyName','grossWeightKg','importSessionId','importConfirmed','importCategory'];
+  const keys = ['journeyId','version', 'billNumber', 'carrierName', 'vesselName', 'voyageNumber', 'portOfLoading', 'portOfDischarge', 'shipperName', 'consigneeName', 'notes', 'revisionNote','vesselId','voyageId','issueDate','onBoardDate','notifyPartyName','grossWeightKg','cargoGroups','cargoMappingAccepted','importSessionId','importConfirmed','importCategory'];
   const registerKeys = ['dateMeaning','departureDate','arrivalDate','quantity20','quantity21','quantity40','cargoDescription','partyName','partyText','reference1','reference2','additionalDate1','additionalDate2','additionalNotes','documentPolicy','includeInPackingHeader','billingStatus','pph23Applicable'];
   const register = { ...Object.fromEntries(registerKeys.filter(key=>form.register?.[key]!==undefined).map(key=>[key,form.register[key]])), dateMeaning: form.register?.dateMeaning || 'UNCONFIRMED' };
   for (const key of ['quantity20','quantity21','quantity40']) {
@@ -29,7 +29,8 @@ export function tariffUnitCounts(bill={}) {
  if(containers.some(row=>row?.size))return Object.fromEntries(['20','21','40'].map(size=>[size,containers.filter(row=>row.size===size).length]));
  return Object.fromEntries(['20','21','40'].map(size=>[size,Number(bill.register?.[`quantity${size}`]||0)]));
 }
+export const isWageTariff=row=>['DRIVER_BON','OPERATING_COST'].includes(row.category)||row.category==='OTHER'&&['RB','RK','RBS','TONASE'].includes(row.cargoType);
 export function selectableTariffs(rows=[],bill={}) {
  const counts=tariffUnitCounts(bill);const carrier=(bill.carrierName||'').trim().toLowerCase();const now=new Date();
- return rows.filter(row=>row.enabled&&!row.confirmationRequired&&(!row.effectiveFrom||new Date(row.effectiveFrom)<=now)&&(!row.effectiveTo||new Date(row.effectiveTo)>=now)&&(!row.carrierName||row.carrierName.trim().toLowerCase()===carrier)&&(row.unit==='BL'||counts[row.size||'20']>0||!row.size&&Object.values(counts).some(Boolean)));
+ return rows.filter(row=>!isWageTariff(row)&&row.enabled&&!row.confirmationRequired&&(!row.effectiveFrom||new Date(row.effectiveFrom)<=now)&&(!row.effectiveTo||new Date(row.effectiveTo)>=now)&&(!row.carrierName||row.carrierName.trim().toLowerCase()===carrier)&&(row.unit==='BL'||counts[row.size||'20']>0||!row.size&&Object.values(counts).some(Boolean)));
 }

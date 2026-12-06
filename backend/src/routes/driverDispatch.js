@@ -3,7 +3,7 @@ const {authenticate,authorize}=require('../middleware/auth');
 const {STAFF,route,transaction}=require('../services/jpt');
 const service=require('../services/driverDispatch');
 router.use(authenticate,authorize(...STAFF));
-router.post('/:id/driver-operations/works/:workId/dispatch',route(async(req,res)=>res.status(201).json(await transaction(tx=>service.issueBill(tx,req.user,req.params.id,req.params.workId,req.body)))));
+router.post('/:id/driver-operations/works/:workId/dispatch',(_req,res)=>res.status(410).json({error:'Penerbitan dispatch lama telah dinonaktifkan. Gunakan cetak bonrate saat ini.'}));
 router.get('/:id/driver-operations/works/:workId/dispatches',route(async(req,res)=>res.json(await transaction(tx=>service.listBill(tx,req.params.id,req.params.workId)))));
 router.get('/:id/driver-operations/works/:workId/dispatches/:dispatchId/pdf',route(async(req,res)=>{
  const snapshot=await transaction(tx=>service.getBill(tx,req.params.id,req.params.workId,req.params.dispatchId));

@@ -31,4 +31,16 @@ test('catalog updates use compare-and-swap version and deactivate without duplic
     assert.equal((await request(`${url}/${id}`, undefined, 'DELETE')).status, 404);
   }
 }));
+test('cost masters support all seven unit bases through create versioned edit and readback', () => withCatalogApp(async ({request,rows}) => {
+ const units=['BL','CONTAINER','RIT','TON','DAY','DOCUMENT','FIXED'];
+ for(const unit of units) {
+   const saved=await request('/operating-cost-types',{code:`COST-${unit}`,name:`Cost ${unit}`,defaultUnit:unit});
+   assert.equal(saved.status,201,JSON.stringify({unit,saved})); assert.equal(saved.data.defaultUnit,unit);
+   const edited=await request(`/operating-cost-types/${saved.data.id}`,{version:1,name:`Edited ${unit}`},'PUT');
+   assert.equal(edited.status,200); assert.equal(edited.data.defaultUnit,unit); assert.equal(edited.data.code,saved.data.code); assert.equal(edited.data.version,2);
+   assert.equal((await request(`/operating-cost-types/${saved.data.id}`,{version:1,defaultUnit:'BL'},'PUT')).status,409);
+ }
+ assert.deepEqual((await request('/operating-cost-types',undefined,'GET')).data.data.map(row=>row.defaultUnit),units);
+ assert.equal(rows.operatingCostType.length,7);
+}));
 module.exports = { route, goods };

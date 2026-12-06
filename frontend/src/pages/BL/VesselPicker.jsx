@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {useResource,Notice} from '../../components/jpt/Workspace';
 import {Button} from '../../components/common';
-import {VesselEditor,VoyageEditor} from '../Vessels';
+import {VesselEditor,VoyageEditor} from './VesselEditors';
 import {useBL} from '../../i18n/bl.mjs';
 export default function VesselPicker({form,onChange,disabled}) {
  const {t}=useBL();const vessels=useResource('/vessels?limit=200');const voyages=useResource(form.vesselId?'/vessels/'+form.vesselId+'/voyages?limit=200':null);const [editing,setEditing]=useState(null);

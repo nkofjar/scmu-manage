@@ -26,30 +26,14 @@ test('BL review distinguishes declared differences, changed packing and previous
   assert.deepEqual(sea.issues({...bill,approvedSnapshot,consigneeName:'New recipient'}),['SEA_MATERIAL_CHANGE']);
   assert.deepEqual(sea.issues({...bill,approvedSnapshot,shipment:{mode:'SEA',vesselFlight:'New vessel'}}),['SEA_MATERIAL_CHANGE']);
 });
-test('uploaded BLs with no transcribed identity or totals use the linked packing cargo and five manual checks',async()=>{
-  const uploaded={...bill,...sea.metadata({}),id:'bill',jobId:'job',version:2,files:[{category:'FINAL',contentVersion:1}],allocations:[allocation]};
-  assert.deepEqual(sea.issues(uploaded),[]);
-  const tx={jobOrder:{findUnique:async()=>({id:'job',jobType:'RECEIVER',status:'IN_PROGRESS'})},seaBill:{findFirst:async()=>uploaded},packingList:{findMany:async()=>[packing]},seaBillCargo:{findMany:async()=>[]}};
-  const checks=Object.fromEntries(sea.checkKeys.map(key=>[key,true]));
-  const result=await sea.verification(tx,'job','bill',{version:2,checks});assert.equal(result.bill.billNumber,null);assert.equal(result.bill.vesselName,null);assert.deepEqual(result.issues,[]);
-  await assert.rejects(sea.verification(tx,'job','bill',{version:2,checks:{}}),/five BL checks/);
-  uploaded.files=[];await assert.rejects(sea.verification(tx,'job','bill',{version:2,checks}),/final document/);
-});
+
 test('latest document stage and current revision determine receipt; uploading a release proof never counts as a final BL',()=>{
   assert.equal(sea.receipt({...bill,files:[{category:'RELEASE',contentVersion:1}]}),'SEA_NOT_RECEIVED');
   assert.equal(sea.receipt({...bill,files:[{category:'DRAFT',contentVersion:1},{category:'FINAL',contentVersion:1}]}),'SEA_DRAFT_RECEIVED');
   assert.equal(sea.receipt({...bill,files:[{category:'FINAL',contentVersion:1}]}),'SEA_FINAL_RECEIVED');
   assert.equal(sea.receipt({...bill,contentVersion:2,files:[{category:'FINAL',contentVersion:1}]}),'SEA_NOT_RECEIVED');
 });
-test('receiving closure requires carrier proof separately from internal BL review and rejects changed packing',()=>{
-  const job={jobType:'RECEIVER',shipments:[{id:'sea',mode:'SEA',status:'DELIVERED'}],seaBills:[{...bill,internalStatus:'SEA_MATCHED',reviewedContentVersion:1}]};
-  assert.throws(()=>sea.checkSeaClosure(job),/release evidence/);
-  const complete={...job,seaBills:[{...job.seaBills[0],releaseStatus:'SEA_RELEASE_CONFIRMED',releaseProofId:'proof'}]};assert.doesNotThrow(()=>sea.checkSeaClosure(complete));
-  assert.throws(()=>sea.checkSeaClosure({...complete,seaBills:[{...complete.seaBills[0],contentVersion:2}]}),/Verify current/);
-  assert.throws(()=>sea.checkSeaClosure({...complete,seaBills:[{...complete.seaBills[0],allocations:[{...allocation,packingList:{...packing,packages:11}}]}]}),/Verify current/);
-  assert.doesNotThrow(()=>sea.checkSeaClosure({...job,jobType:'SENDER'}));
-  assert.throws(()=>sea.checkSeaClosure({...job,seaBills:[]}),/every active/);
-});
+
 
 test('unstated packing measurements stay unknown in BL links and require exception review',async()=>{
   const source={...packing,grossWeightKg:null,volumeCbm:null};

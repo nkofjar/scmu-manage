@@ -6,7 +6,7 @@ const React=require('react'),{create,act}=require('react-test-renderer'),{Memory
 const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal;ReactDOM.createPortal=c=>c;
 globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener(){},removeEventListener(){}};
 globalThis.localStorage={getItem:()=>null,setItem(){}};globalThis.window={localStorage,location:{href:'http://localhost'},addEventListener(){},removeEventListener(){}};
-const server=await createServer({root:fileURLToPath(new URL('../frontend/',import.meta.url)),server:{middlewareMode:true,hmr:false},appType:'custom'});
+const server=await createServer({root:fileURLToPath(new URL('../frontend/',import.meta.url)),envFile:false,server:{middlewareMode:true,hmr:false},appType:'custom'});
 let mounted;
 const text=n=>typeof n==='string'?n:(n?.children||[]).map(text).join('');
 try{
@@ -22,6 +22,7 @@ try{
  assert(button('Muat ulang'),'initial failure exposes recovery');await act(async()=>button('Muat ulang').props.onClick());
  assert.equal(button('Catat Bonrate').props.disabled,false,'successful manual reload recovers initial error');
  await act(async()=>button('Catat Bonrate').props.onClick());
+ await act(async()=>mounted.root.findByProps({'aria-label':'Jenis trucking'}).props.onChange({target:{value:'EXTERNAL'}}));
  const {default:Editor}=await server.ssrLoadModule('/src/pages/BL/DriverDeliveriesEditor.jsx');
  await act(async()=>mounted.root.findByType(Editor).props.onChange([{billId:'b',containerNumber:'C1',recipient:'Receiver',destination:'Depot',receivedDate:'2026-01-01',evidenceFileIds:['p'],items:[{owner:'Owner',label:'Rice',packaging:'Sack',quantity:2}]}]));
  await act(async()=>mounted.root.findByType('form').props.onSubmit({preventDefault(){}}));
@@ -34,8 +35,8 @@ try{
  await act(async()=>upload.props.onChange({target:{files:[new Blob(['proof'])],value:'receipt.pdf'}}));
  assert.equal(writes,2);assert(mounted.root.findAllByType('form').length===1,'upload recovery retains unsaved work form');
  const modal=mounted.root.find(n=>n.props.role==='dialog');const retry=modal.findAllByType('button').find(b=>text(b).trim()==='Muat ulang');assert(retry,'committed upload has accessible read-only recovery inside modal');
- await act(async()=>retry.props.onClick());assert.equal(writes,2);assert(text(modal).includes('receipt.pdf'));assert(mounted.root.findAllByType('input').some(n=>n.props.type==='checkbox'&&n.props.checked),'uploaded evidence is already selected; no resend');
+ await act(async()=>retry.props.onClick());assert.equal(writes,2);assert(text(modal).includes('receipt.pdf'));assert(modal.findAllByProps({'data-linked-delivery-evidence':true}).some(n=>text(n).includes('receipt.pdf')),'uploaded evidence is automatically attached; no resend');assert(!modal.findByType(Editor).findAllByType('input').some(n=>n.props.type==='checkbox'),'upload recovery requires no evidence checkbox; parent container checkboxes are independent');assert(modal.findAllByType('input').some(n=>n.props.type==='checkbox'&&n.props['aria-label']==='Kontainer C1'),'parent retains native container selection');
  await act(async()=>modal.findAllByType('button').find(b=>text(b).trim()==='Tutup').props.onClick());
- await act(async()=>button('Ubah').props.onClick());const reopened=mounted.root.find(n=>n.props.role==='dialog');assert(text(reopened).includes('receipt.pdf'),'unlinked upload remains reachable after discarding unsaved form');const stored=reopened.findAllByType('input').find(n=>n.props['aria-label']==='receipt.pdf');assert(stored&&!stored.props.checked,'closing without save does not invent linkage');await act(async()=>stored.props.onChange({target:{checked:true}}));assert(mounted.root.findAllByType('input').find(n=>n.props['aria-label']==='receipt.pdf').props.checked,'existing upload can be selected without duplicate upload');assert.equal(writes,2);
+ await act(async()=>button('Ubah').props.onClick());const reopened=mounted.root.find(n=>n.props.role==='dialog');assert(!reopened.findAllByProps({'data-stored-evidence-picker':true}).length&&!text(reopened).includes('receipt.pdf'),'unlinked stored uploads no longer listed in handover editor');assert(!reopened.findAllByProps({'data-linked-delivery-evidence':true}).length,'closing without save does not invent linkage');assert(data.files.some(f=>f.originalName==='receipt.pdf'),'removing picker does not delete underlying uploaded file');assert.equal(writes,2,'reopening editor never repeats upload');
  console.log('PASS Bonrate initial error, committed create, upload refresh recovery and unsaved-close recovery without resend');
 }finally{if(mounted)await act(async()=>mounted.unmount());await server.close();ReactDOM.createPortal=portal;}

@@ -1,6 +1,9 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: ['./index.html', './src/**/*.{js,jsx}'],
+  content: {
+    relative: true,
+    files: ['./index.html', './src/**/*.{js,jsx}'],
+  },
   theme: {
     extend: {
       colors: {
@@ -20,9 +23,9 @@ export default {
         },
       },
       fontFamily: {
-        display: ['"Syne"', 'sans-serif'],
-        body: ['"DM Sans"', 'sans-serif'],
-        mono: ['"JetBrains Mono"', 'monospace'],
+        display: ['system-ui', '"Segoe UI"', 'sans-serif'],
+        body: ['system-ui', '"Segoe UI"', 'sans-serif'],
+        mono: ['ui-monospace', 'Consolas', 'monospace'],
       },
     },
   },

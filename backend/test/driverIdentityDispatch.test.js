@@ -11,4 +11,44 @@ test('explicit master IDs are authoritative while legacy names never resolve by 
  await assert.rejects(identity.resolve(tx,{driverId:'missing'}),e=>e.status===422);
  const options=await identity.options(tx);assert.equal(options.drivers.filter(x=>x.id).length,2);assert.equal(options.drivers.find(x=>x.id==='d').employmentType,'INTERNAL');assert.equal(options.drivers.find(x=>x.id==='d').companyId,INTERNAL_COMPANY_ID);assert.equal(options.drivers.find(x=>x.id==='d').licenseClass,'BII');assert(options.drivers.some(x=>!x.id&&x.unresolved));
 });
+test('identity options expose master and company activity without changing name and plate contracts',async()=>{
+ const tx=masters();
+ tx.driver.findMany=async()=>[d,{...d,id:'inactive',isActive:false},{...d,id:'no-company',company:null}];
+ tx.vehicle.findMany=async()=>[v,{...v,id:'inactive',isActive:false},{...v,id:'inactive-company',company:{...v.company,isActive:false}},{...v,id:'no-company',company:null}];
+ const result=await identity.options(tx);
+ for(const kind of ['drivers','vehicles']){
+  const active=result[kind].find(x=>x.id===(kind==='drivers'?'d':'v'));
+  assert.equal(active.isActive,true);assert.equal(active.companyIsActive,true);assert.equal(active.name,kind==='drivers'?d.name:v.registrationNo);
+  assert.equal(result[kind].find(x=>x.id==='inactive').isActive,false);
+  assert.equal(result[kind].find(x=>x.id==='no-company').companyIsActive,false);
+  const legacy=result[kind].find(x=>x.unresolved);assert.equal(legacy.isActive,false);assert.equal(legacy.companyIsActive,false);
+ }
+ assert.equal(result.vehicles.find(x=>x.id==='inactive-company').companyIsActive,false);
+});
+test('identity options carry authoritative company classification and eligibility without inferring unknown employment',async()=>{
+ const tx=masters();
+ const vendor={id:'vendor',name:'Vendor',isActive:true,isInternal:false};
+ tx.driver.findMany=async()=>[d,{...d,id:'unknown',employmentType:null},{...d,id:'wrong-company',companyId:vendor.id,company:vendor},{...d,id:'noncanonical',companyId:'other',company:{...d.company,id:'other'}},{...d,id:'vendor',employmentType:'VENDOR',companyId:vendor.id,company:vendor}];
+ const result=await identity.options(tx),byId=id=>result.drivers.find(row=>row.id===id);
+ assert.equal(byId('d').companyIsInternal,true);
+ assert.equal(byId('d').companyEligible,true);
+ assert.equal(byId('unknown').employmentType,null,'company ownership and a matching name do not establish employment');
+ assert.equal(byId('unknown').companyEligible,false);
+ assert.equal(byId('wrong-company').companyEligible,false);
+ assert.equal(byId('noncanonical').companyEligible,false);
+ assert.equal(byId('vendor').companyIsInternal,false);
+ assert.equal(byId('vendor').companyEligible,true);
+ assert.equal(result.vehicles.find(row=>row.id==='v').companyEligible,true);
+ assert.equal(result.drivers.find(row=>row.unresolved).companyEligible,false);
+});
+test('internal same-ID edits revalidate employee and own-fleet masters rather than trusting saved metadata',async()=>{
+ const saved=await identity.resolve(masters(),{truckingType:'INTERNAL',driverId:'d',vehicleId:'v'});
+ for(const kind of ['driver','vehicle'])for(const change of [{isActive:false},{company:{...d.company,isActive:false}},{[kind==='driver'?'employmentType':'ownershipType']:null},{companyId:'other',company:{...d.company,id:'other'}}]){
+  const tx=masters(),original=kind==='driver'?d:v;tx[kind].findUnique=async()=>({...original,...change});
+  await assert.rejects(identity.resolve(tx,{driverId:'d',vehicleId:'v'},saved));
+ }
+ const tx=masters();tx.driver.findUnique=async()=>({...d,name:'Current employee'});tx.vehicle.findUnique=async()=>({...v,registrationNo:'PA CURRENT'});
+ const refreshed=await identity.resolve(tx,{driverId:'d',vehicleId:'v',driverName:'SPOOF',vehicleNumber:'SPOOF'},saved);
+ assert.equal(refreshed.driverName,'Current employee');assert.equal(refreshed.vehicleNumber,'PA CURRENT');
+});
 module.exports={masters,d,v};

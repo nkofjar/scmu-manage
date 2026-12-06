@@ -155,10 +155,11 @@ test('queued file purge retains bytes referenced only by an append-only master d
   const filename = randomUUID() + '.pdf', original = prisma.$transaction;
   await fs.writeFile(files.filePath(filename), '%PDF-1.4\nRetained master');
   let removedTask = false;
-  const empty = { count: async () => 0 };
+  const empty = { count: async () => 0, findMany: async () => [] };
   prisma.$transaction = async fn => fn({
-    documentFilePurge: { findUnique: async () => ({ filename }), delete: async () => { removedTask = true; } },
+    documentFilePurge: { findUnique: async () => ({ filename }), deleteMany: async () => { removedTask = true; return { count: 1 }; } },
     seaBillFile: empty, jobDocument: empty, bLImportSession: empty, journeyFile: empty,
+    shippingJourney: empty, seaBill: empty, seaBillRevision: empty, jobCharge: empty, directorApproval: empty, activityLog: empty,
     masterDocument: { count: async () => 1 },
   });
   try {

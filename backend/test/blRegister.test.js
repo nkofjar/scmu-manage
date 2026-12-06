@@ -38,41 +38,30 @@ test('partial container saves retain seal and operations by number, never array 
  const result=register.normalize({containers:[{number:'B',status:'DOORING'},{number:'A'}]},before);
  assert.equal(result.containers[0].seal,'sealB');assert.equal(result.containers[0].driverName,'Driver B');assert.equal(result.containers[1].size,'21');
 });
-test('explicit charges preserve tariff snapshot, propose revenue and submit existing director gates; replay cannot duplicate',async()=>{
+test('explicit charges record exact revenue and immutable snapshot without director or payments; replay cannot duplicate',async()=>{
  const {tx,state}=store();const bill=await register.create(tx,{id:'staff'},{billNumber:'CHARGE',containers:[{number:'A',size:'20'}]});
- const proposed=[];const approvals=[];const tariff={id:'rate',code:'D20',description:'Dooring 20',category:'DOORING',size:'20',unit:'CONTAINER',unitPrice:'3750000',currency:'IDR',enabled:true,confirmationRequired:false,vatIncluded:true,vatRate:'1.1'};
- tx.jptTariff={findMany:async()=>[tariff]};tx.jobCharge={findFirst:async({where})=>proposed.find(x=>x.tariffKey===where.tariffKey),create:async({data})=>{const row={id:'charge'+proposed.length,...data};proposed.push(row);return row},findUnique:async({where})=>proposed.find(x=>x.id===where.id)};
- tx.directorApproval={findFirst:async()=>null,create:async({data})=>{const row={id:'approval',...data};approvals.push(row);return row}};
+ const recorded=[];const tariff={id:'rate',code:'D20',description:'Dooring 20',category:'DOORING',size:'20',unit:'CONTAINER',unitPrice:'3750000',currency:'IDR',enabled:true,confirmationRequired:false,vatIncluded:true,vatRate:'1.1'};
+ tx.jptTariff={findMany:async()=>[tariff]};tx.jobCharge={findFirst:async({where})=>recorded.find(x=>x.tariffKey===where.tariffKey),create:async({data})=>{const row={id:'charge'+recorded.length,...data};recorded.push(row);return row},findUnique:async({where})=>recorded.find(x=>x.id===where.id)};
+ const forbidden=new Proxy({},{get(){assert.fail('direct charge must not access director approvals or payments');}});tx.directorApproval=forbidden;tx.payment=forbidden;
  const result=await register.charges(tx,{id:'staff'},bill.id,{version:1,tariffIds:['rate']});
- assert.equal(result.jobId,bill.jobId);assert.equal(proposed[0].status,'PROPOSED');assert.equal(proposed[0].kind,'REVENUE');assert.equal(proposed[0].estimatedAmount.toFixed(2),'3750000.00');assert.equal(proposed[0].tariffSnapshot.line.vatIncluded,true);assert.equal(approvals[0].action,'CHARGE_APPROVE');
- tariff.unitPrice='1';assert.equal(proposed[0].tariffSnapshot.line.unitPrice,'3750000.00');
+ assert.equal(result.jobId,bill.jobId);assert.equal(recorded[0].status,'APPROVED');assert.equal(recorded[0].kind,'REVENUE');assert.equal(recorded[0].estimatedAmount.toFixed(2),'3750000.00');assert.equal(recorded[0].actualAmount.toFixed(2),'3750000.00');assert.equal(recorded[0].tariffSnapshot.approvalPolicy,'NONE');assert.deepEqual(result.approvals,[]);
+ assert.equal(recorded[0].tariffSnapshot.billId,bill.id);assert.equal(recorded[0].tariffSnapshot.line.vatIncluded,false);assert.equal(recorded[0].tariffSnapshot.line.vatRate,null);
+ const audit=state.logs.find(log=>log.action==='CHARGE_RECORDED');assert(audit);assert.equal(audit.metadata.chargeId,recorded[0].id);assert.equal(audit.metadata.seaBillId,bill.id);assert.equal(state.logs.some(log=>log.action==='CHARGE_PROPOSED'||log.action==='DIRECTOR_APPROVAL_SUBMITTED'),false);
+ tariff.unitPrice='1';assert.equal(recorded[0].tariffSnapshot.line.unitPrice,'3750000.00');
+ const previous=JSON.stringify({charges:recorded,logs:state.logs});
  await assert.rejects(register.charges(tx,{id:'staff'},bill.id,{version:1,tariffIds:['rate']}),/changed/);
- await assert.rejects(register.charges(tx,{id:'staff'},bill.id,{version:2,tariffIds:['rate']}),/already/);assert.equal(proposed.length,1);
+ await assert.rejects(register.charges(tx,{id:'staff'},bill.id,{version:2,tariffIds:['rate']}),/already/);assert.equal(recorded.length,1);assert.equal(JSON.stringify({charges:recorded,logs:state.logs}),previous);
 });
-test('closure checks every register container even when legacy shipment is marked returned',()=>{
- const bill={containers:[{number:'A'},{number:'B'}],registerData:{containers:[{number:'A',status:'EMPTY_RETURNED',emptyReturnedAt:'2026-10-01'},{number:'B',status:'STRIPPED',freeTimeUntil:'2020-01-01'}]},internalStatus:'SEA_MATCHED',reviewedContentVersion:1,contentVersion:1,releaseStatus:'SEA_RELEASE_CONFIRMED',releaseProofId:'proof',shipmentId:'sea',allocations:[]};
- const job={jobType:'RECEIVER',shipments:[{id:'sea',mode:'SEA',status:'COMPLETED',emptyReturnedAt:new Date()}],seaBills:[bill]};
- assert.throws(()=>sea.checkSeaClosure(job),/every.*container/);
- assert.ok(require('../src/services/jpt').alerts(job).some(row=>row.type==='CONTAINER_OVERDUE'&&row.reference==='B'));
- bill.registerData.containers[1].status='EMPTY_RETURNED';bill.registerData.containers[1].emptyReturnedAt='2026-10-02';assert.doesNotThrow(()=>sea.checkSeaClosure(job));
-});
-test('tariff charge approval cannot override its immutable snapshot amount',async()=>{
- const {loadAction}=require('../src/services/directorActions');
- const charge={id:'c',jobId:'j',status:'PROPOSED',kind:'REVENUE',estimatedAmount:require('../src/services/jpt').money('100'),tariffSnapshot:{line:{amount:'100.00'}}};
- const tx={jobCharge:{findUnique:async()=>charge},jobOrder:{findUnique:async()=>({id:'j',status:'BOOKED'})}};
- await assert.rejects(loadAction(tx,'CHARGE_APPROVE','c',{actualAmount:'99'}),/snapshot/);
- const prepared=await loadAction(tx,'CHARGE_APPROVE','c',{});assert.equal(prepared.payload.actualAmount,'100.00');
+test('register reads retain each container return date without the retired job closure workflow',()=>{
+ const bill={containers:[{number:'A'},{number:'B'}],registerData:{containers:[{number:'A',status:'EMPTY_RETURNED',emptyReturnedAt:'2026-10-01'},{number:'B',status:'STRIPPED',freeTimeUntil:'2020-01-01'}]}};
+ const rows=register.normalize({},bill).containers;
+ assert.equal(rows[0].status,'EMPTY_RETURNED');assert.equal(rows[1].status,'STRIPPED');assert.equal(rows[1].emptyReturnedAt,null);assert.match(rows[1].freeTimeUntil,/2020-01-01/);
 });
 test('legacy editor preserves operational extras when submitting only number and seal',async()=>{
  const {tx,state}=store();const row=await register.create(tx,{id:'staff'},{billNumber:'LEGACY',containers:[{number:'A',size:'21',driverName:'Driver'}]});
  state.bills[0].containers=[{number:'A',seal:'s',size:'21',driverName:'Driver'}];tx.seaBillCargo.deleteMany=async()=>({count:0});
  await sea.updateBill(tx,{id:'staff'},row.jobId,row.id,{version:1,containers:[{number:'A',seal:'s'}]});
  assert.equal(state.bills[0].containers[0].size,'21');assert.equal(state.bills[0].containers[0].driverName,'Driver');
-});
-test('tariff director fingerprint includes current BL operations so pending requests cannot approve stale context',async()=>{
- const {loadAction}=require('../src/services/directorActions');const {digest}=require('../src/services/director');let version=1;
- const tx={jobOrder:{findUnique:async()=>({id:'j',status:'BOOKED'})},jobCharge:{findUnique:async()=>({id:'c',jobId:'j',status:'PROPOSED',kind:'REVENUE',estimatedAmount:require('../src/services/jpt').money(100),tariffSnapshot:{billId:'b',line:{amount:'100.00'}}})},seaBill:{findUnique:async()=>({id:'b',version,registerData:{containers:[{number:'A',status:version===1?'REGISTERED':'DOORING'}]}})}};
- const before=await loadAction(tx,'CHARGE_APPROVE','c',{});version=2;const after=await loadAction(tx,'CHARGE_APPROVE','c',{});assert.notEqual(digest(before.raw),digest(after.raw));
 });
 test('identity changes use existing matched BL revision-note and invalidation protections',async()=>{
  const {tx,state}=store();const row=await register.create(tx,{id:'staff'},{billNumber:'IDENTITY',containers:[{number:'A',seal:'s'}]});const bill=state.bills[0];
@@ -112,6 +101,55 @@ test('B/L workspace transcribes variable packing formats and keeps source detail
  const operational=workspace.normalizeOperational({packing:{status:'CONFIRMED',headerStatus:'READY',headerNumber:'KPL-1',sourceFileIds:['pl'],groups:[{sourceFileId:'pl',containerNumber:'SPNU1',sealNumber:'SEAL-PL',size:'40',recipientName:'Penerima Demo',items:[{description:'Paket demo',quantity:'2',packages:2,volumeCbm:'0.3000'}]}]},deadlines:{storageUntil:'2026-04-23',demurrageFrom:'2026-05-02'},unloading:{status:'PENDING'}},bill);
  assert.equal(workspace.reconciliation,undefined);
  assert.equal(operational.packing.groups[0].items[0].description,'Paket demo');assert.equal(operational.packing.groups[0].sealNumber,'SEAL-PL');assert.equal(bill.containers[0].seal,'SEAL-BL');
+});
+
+test('linked VESSEL register dates are a separate read-only projection, including explicit parent blanks',()=>{
+ const bill={id:'date-bill',journeyId:'journey',journey:{id:'journey',departureDate:'2026-11-01',arrivalDate:'2026-11-03',version:2,data:{deadlines:{etaDate:'2020-01-01'}}},containers:[],files:[],allocations:[],registerData:{register:{dateMeaning:'VESSEL',departureDate:'2026-10-01',arrivalDate:'2026-10-02'}}};
+ const original=structuredClone(bill.registerData);
+ let row=register.present(bill);
+ assert.deepEqual(row.effectiveRegisterDates,{departureDate:'2026-11-01T00:00:00.000Z',arrivalDate:'2026-11-03T00:00:00.000Z'});
+ assert.equal(row.register.arrivalDate,'2026-10-02T00:00:00.000Z');assert.deepEqual(bill.registerData,original);
+ bill.journey.departureDate=null;bill.journey.arrivalDate=null;
+ assert.deepEqual(register.present(bill).effectiveRegisterDates,{departureDate:null,arrivalDate:null});
+ for(const dateMeaning of ['DOCUMENT','CONTAINER','UNCONFIRMED']){bill.registerData.register.dateMeaning=dateMeaning;assert.equal(register.present(bill).effectiveRegisterDates,undefined);}
+ bill.registerData.register.dateMeaning='VESSEL';delete bill.journeyId;delete bill.journey;
+ assert.equal(register.present(bill).effectiveRegisterDates,undefined);
+});
+
+// Fail closed on operators so fixtures exercise the real month predicate, not a permissive mock.
+function matchesDateWhere(row,where){
+ const {Prisma}=require('@prisma/client');
+ return Object.entries(where).every(([key,value])=>{
+  if(key==='AND')return value.every(part=>matchesDateWhere(row,part));
+  if(key==='OR')return value.some(part=>matchesDateWhere(row,part));
+  if(key==='NOT')return !matchesDateWhere(row,value);
+  if(key==='journey')return value.is===null?!row.journey:!!row.journey&&matchesDateWhere(row.journey,value.is);
+  const actual=key==='registerData'?value.path.reduce((item,part)=>item?.[part],row.registerData):row[key];
+  if(value===null)return actual==null;
+  return Object.entries(value).every(([op,expected])=>{
+   if(op==='path')return true;
+   if(op==='equals')return expected===Prisma.AnyNull?actual==null:actual===expected;
+   if(op==='not')return expected===null?actual!=null:actual!==expected;
+   if(op==='gte')return actual!=null&&(expected instanceof Date?new Date(actual)>=expected:actual>=expected);
+   if(op==='lt')return actual!=null&&(expected instanceof Date?new Date(actual)<expected:actual<expected);
+   assert.fail(`Unsupported date predicate ${key}.${op}`);
+  });
+ });
+}
+test('month query and list period use parent arrival only for linked VESSEL while creation filters remain independent',async()=>{
+ const iso=day=>`2026-${day}T00:00:00.000Z`;
+ const fixture=(id,meaning,arrival,parent,linked=true)=>({id,createdAt:iso('10-10'),journeyId:linked?'journey':null,journey:linked?{id:'journey',arrivalDate:parent,departureDate:null,data:{deadlines:{etaDate:iso('10-05')}}}:null,files:[],allocations:[],containers:[],registerData:{register:{dateMeaning:meaning,arrivalDate:arrival}}});
+ const rows=[fixture('parent-oct','VESSEL',iso('09-01'),iso('10-01')),fixture('stale-oct','VESSEL',iso('10-01'),iso('11-01')),fixture('parent-blank','VESSEL',iso('10-01'),null),fixture('parent-end','VESSEL',iso('10-01'),iso('11-01')),fixture('document','DOCUMENT',iso('10-01'),iso('11-01')),fixture('container','CONTAINER',null,iso('11-01')),fixture('unknown','UNCONFIRMED',iso('10-01'),null),fixture('standalone','VESSEL',iso('10-01'),null,false),fixture('legacy-missing',undefined,null,null)];
+ const query=require('../src/services/registerQuery');
+ const built=await query.registerQuery({}, {month:'2026-10',dateFrom:'2026-09-01',dateTo:'2026-09-30'});
+ const monthWhere=built.where.AND[1];
+ assert.deepEqual(rows.filter(row=>matchesDateWhere(row,monthWhere)).map(row=>row.id),['parent-oct','document','container','unknown','standalone','legacy-missing']);
+ assert.deepEqual(built.where.AND[2],{createdAt:{gte:new Date(iso('09-01')),lt:new Date(iso('10-01'))}});
+ const tx={seaBill:{count:async()=>rows.length,findMany:async options=>{assert.equal(options.select?.journey?.select?.arrivalDate||options.include?.journey?.select?.arrivalDate,true);return rows;}}};
+ const result=await register.list(tx,{month:'2026-10'});
+ assert.equal(result.summary.periodRegisters,6);
+ assert.deepEqual(result.data[0].effectiveRegisterDates,{departureDate:null,arrivalDate:iso('10-01')});
+ assert.equal(result.data[0].register.arrivalDate,iso('09-01'));
 });
 
 test('B/L workspace requires manual confirmation evidence and discrepancy notes',()=>{

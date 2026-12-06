@@ -4,7 +4,7 @@ const sea = require('./seaBills');
 const files = require('./jobFiles');
 const workspace = require('./blWorkspace');
 
-const include = { ...sea.seaInclude, document: true, allocations: { include: { packingList: { include: { document: true } } } } };
+const include = { ...sea.seaInclude, journey: { select: { ...sea.seaInclude.journey.select, departureDate: true, arrivalDate: true, data: true, version: true } }, document: true, allocations: { include: { packingList: { include: { document: true } } } } };
 async function get(tx, id) {
   const bill = await tx.seaBill.findUnique({ where: { id }, include });
   fail(bill, 'Pengiriman tidak ditemukan.', 404); return require('./documentScope').annotate(tx,bill);
@@ -27,6 +27,7 @@ function availability(bill) {
 async function remove(tx, user, id, fileId, body) {
   fail(STAFF.includes(user?.role), 'Hanya Admin dan Super Admin yang dapat menghapus lampiran.', 403);
   const bill = await get(tx, id); await sea.getBill(tx, bill.jobId, id, body.version);
+  fail(!bill.deletedAt && !require('./registerLifecycle').isTrashed(bill), 'B/L dalam sampah: hanya baca.', 409);
   const reason = text(body.reason, 'Alasan penghapusan', 2000);
   const selected = linkedFiles(bill).find(row => row.id === fileId);
   fail(selected, 'Lampiran tidak ditemukan pada pengiriman ini.', 404);
@@ -34,13 +35,22 @@ async function remove(tx, user, id, fileId, body) {
   files.filePath(selected.filename); // Validate the server-owned basename before queuing disk cleanup.
   const aliases = (bill.files || []).filter(f => f.filename === selected.filename);
   const linkedPackings = (bill.allocations || []).filter(a => a.packingList?.document?.filename === selected.filename);
+  if (selected.category === 'PACKING_LIST' || aliases.some(file => file.category === 'PACKING_LIST') || selected.source === 'LINKED_PACKING') {
+    fail(bill.document?.filename !== selected.filename && aliases.every(file => ['PACKING_LIST', 'SUPPORTING'].includes(file.category)), 'Sumber PL berbagi lampiran B/L, keuangan atau keluaran tersimpan. Lampiran dilindungi dan tidak dapat dihapus bersama.', 409);
+  }
   const removedIds = new Set([fileId, ...aliases.map(f => f.id), ...linkedPackings.map(a => a.packingList.document.id)]);
-  if(bill.journeyId){const parent=await tx.shippingJourney.findUnique({where:{id:bill.journeyId}});if(parent){const ops=require('./driverOperations');fail(![...removedIds].some(id=>ops.references(ops.state(parent),id)),'Lampiran masih digunakan sebagai bukti pekerjaan atau pembayaran sopir.',409);}}
+  if (bill.journeyId) {
+    const parent = await tx.shippingJourney.findUnique({ where: { id: bill.journeyId } });
+    fail(parent, 'Pengiriman induk tidak tersedia. Muat ulang sebelum menghapus sumber.', 409);
+    require('./journeys').mutable(parent);
+    const ops = require('./driverOperations');
+    fail(![...removedIds].some(id => ops.references(ops.state(parent), id)), 'Lampiran masih digunakan sebagai bukti pekerjaan atau pembayaran sopir.', 409);
+  }
   const categories = new Set([selected.category, ...aliases.map(f => f.category)]);
   const linkedPacking = selected.source === 'LINKED_PACKING' || linkedPackings.length > 0;
   const activeBL = selected.source === 'LEGACY_BL' || bill.document?.filename === selected.filename || aliases.some(f => ['DRAFT', 'FINAL'].includes(f.category) && f.contentVersion === bill.contentVersion);
   const packingSource = linkedPacking || categories.has('PACKING_LIST') || categories.has('INTERNAL_PACKING_LIST');
-  const operational = structuredClone(workspace.operationalOf(bill));
+  const operational = workspace.persistedOperationalOf(bill);
   const packing = operational.packing;
   const report=structuredClone(bill.registerData?.receivingReport||{});
   const manual=structuredClone(bill.registerData?.manualPacking||{});
@@ -81,14 +91,41 @@ async function remove(tx, user, id, fileId, body) {
     for (const relatedId of [...new Set(shared.map(row => row.billId))].sort()) {
       const related = await tx.seaBill.findUnique({ where: { id: relatedId }, select: { id: true, jobId: true, registerData: true, files: { where: { category: 'PACKING_HEADER' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1 } } });
       if (!related || related.files[0]?.filename !== currentHeader.filename || related.registerData?.operational?.packing?.headerStatus === 'DRAFT') continue;
-      const derived = workspace.operationalOf(related); derived.packing.headerStatus = 'DRAFT';
+      const derived = workspace.persistedOperationalOf(related); derived.packing.headerStatus = 'DRAFT';
       await tx.seaBill.update({ where: { id: relatedId }, data: { registerData: { ...related.registerData, operational: derived }, version: { increment: 1 } } });
       await audit(tx, user, 'PACKING_HEADER_SOURCE_REMOVED', 'JobOrder', related.jobId, { seaBillId: relatedId, sourceBillId: id, sourceFileId: fileId, originalName: selected.originalName, reason });
       affectedHeaderBills.push(relatedId);
     }
   }
   const registerData = { ...bill.registerData, ...(bill.registerData?.partnerPackingSummaries?{partnerPackingSummaries}:{}), ...(affectedBonIds.length?{driverBons}:{}), ...(reportSource?{receivingReport:report}:{}),...(manualSource?{manualPacking:manual}:{}),...(removedFieldEvidence?{packingFieldCheck:{...fieldInspection,status:'DRAFT',evidenceFileIds:fieldInspection.evidenceFileIds.filter(value=>!removedIds.has(value))}}:{}), operational, documentState: { ...(bill.registerData?.documentState || {}), revision: (bill.registerData?.documentState?.revision || 0) + 1, ...(activeBL ? { blMissing: true } : {}) } };
-  await tx.seaBill.update({ where: { id }, data: {
+  const partnerDocument = bill.registerData?.partnerPackingDocument;
+  const automatic = bill.registerData?.partnerPackingAuto;
+  const removedPartnerPackingDocument = Boolean(partnerDocument && removedIds.has(partnerDocument.sourceFileId));
+  const removedPartnerPackingAuto = Boolean(automatic && removedIds.has(automatic.sourceFileId));
+  if (categories.has('PACKING_LIST') || linkedPacking || removedPartnerPackingDocument || removedPartnerPackingAuto) {
+    // Archive server-owned filenames as well as source IDs: the final purge
+    // worker can then retain original bytes required by this historical evidence.
+    const storedFile = file => { const { scope, readOnly, mappingWarning, source, ...stored } = file; return stored; };
+    registerData.partnerPackingRemovalHistory = [...(bill.registerData.partnerPackingRemovalHistory || []), {
+      sourceFileId: removedPartnerPackingDocument ? partnerDocument.sourceFileId : removedPartnerPackingAuto ? automatic.sourceFileId : fileId,
+      removedFileIds: [...removedIds], files: aliases.length ? aliases.map(storedFile) : [storedFile(selected)],
+      summaries: Object.fromEntries(Object.entries(bill.registerData?.partnerPackingSummaries || {}).filter(([key]) => removedIds.has(key))),
+      removedAt: new Date().toISOString(), removedById: user.id, reason,
+    }];
+  }
+  if (removedPartnerPackingDocument) {
+    registerData.partnerPackingDocumentHistory = [...(bill.registerData.partnerPackingDocumentHistory || []), structuredClone(partnerDocument)];
+    delete registerData.partnerPackingDocument;
+  }
+  if (removedPartnerPackingAuto) {
+    registerData.partnerPackingAutoHistory = [...(bill.registerData.partnerPackingAutoHistory || []), structuredClone(automatic)];
+    delete registerData.partnerPackingAuto;
+  }
+  if (removedPartnerPackingDocument || removedPartnerPackingAuto) {
+    if (registerData.internalRecap) registerData.internalRecap = { ...registerData.internalRecap, valid: false };
+    if (registerData.billPacking) registerData.billPacking = { ...registerData.billPacking, valid: false };
+  }
+  await tx.seaBill.update({ where: { id, version: bill.version }, data: {
     registerData, version: { increment: 1 }, ...(activeBL ? { contentVersion: { increment: 1 } } : {}),
     ...(resetReview ? { internalStatus: 'SEA_UNCHECKED', reviewedContentVersion: null, reviewedAt: null, reviewedById: null, reviewChecks: Prisma.DbNull, approvedSnapshot: Prisma.DbNull } : {}),
     ...(resetRelease ? { releaseStatus: 'SEA_RELEASE_PENDING', releaseMethod: null, releaseReference: null, releaseNote: null, releaseProofId: null, releasedAt: null, releasedById: null } : {}),
@@ -96,8 +133,8 @@ async function remove(tx, user, id, fileId, body) {
   if (resetReview && bill.document?.filename !== selected.filename) await tx.jobDocument.update({ where: { id: bill.documentId }, data: { status: bill.document?.filename ? 'UPLOADED' : 'PENDING', verifiedById: null } });
   // Persist cleanup intent in the same transaction; retrying cleanup never deletes a referenced file.
   await tx.documentFilePurge.upsert({ where: { filename: selected.filename }, create: { filename: selected.filename }, update: { requestedAt: new Date() } });
-  await sea.history(tx, user, id, 'SHIPMENT_FILE_DELETED', reason, { fileId, removedFileIds: [...removedIds], originalName: selected.originalName, category: selected.category, reason, resetReview, resetRelease, retainedPackingGroups: transcribed, detachedLegacySource: linkedPacking, removedUnloadingEvidence: evidence, affectedHeaderBills, affectedBonIds });
-  return { filename: selected.filename, version: bill.version + 1, resetReview, resetRelease, requiresPackingReview: activeBL || packingSource || transcribed || reportSource || manualSource, detachedLegacySource: linkedPacking };
+  await sea.history(tx, user, id, 'SHIPMENT_FILE_DELETED', reason, { fileId, removedFileIds: [...removedIds], originalName: selected.originalName, category: selected.category, reason, resetReview, resetRelease, removedPartnerPackingDocument, retainedPackingGroups: transcribed, detachedLegacySource: linkedPacking, removedUnloadingEvidence: evidence, affectedHeaderBills, affectedBonIds });
+  return { filename: selected.filename, version: bill.version + 1, resetReview, resetRelease, removedPartnerPackingDocument, requiresPackingReview: activeBL || packingSource || transcribed || reportSource || manualSource, detachedLegacySource: linkedPacking };
 }
 function selectedFiles(bill, ids) {
   fail(Array.isArray(ids) && ids.length > 0 && ids.length <= 1000 && ids.every(id => typeof id === 'string' && id.length > 0), 'Pilih 1 sampai 1000 lampiran.');

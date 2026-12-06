@@ -1,10 +1,17 @@
 const { fail, text, choice, date, number, customer, audit } = require('./jpt');
 const sea = require('./seaBills');
-const include = {...sea.seaInclude, document:true, allocations:{...sea.seaInclude.allocations,include:{packingList:{select:{...sea.CARGO_SELECT,document:{select:{filename:true}}}}}}, job:{select:{jobNumber:true,status:true,currency:true}}};
+const {isDeepStrictEqual}=require('node:util');
+const include = {...sea.seaInclude, journey:{select:{...sea.seaInclude.journey.select,departureDate:true,arrivalDate:true,version:true,data:true}}, document:true, allocations:{...sea.seaInclude.allocations,include:{packingList:{select:{...sea.CARGO_SELECT,document:{select:{filename:true}}}}}}, job:{select:{jobNumber:true,status:true,currency:true}}};
 const json = value => JSON.parse(JSON.stringify(value));
+function effectiveRegisterDates(bill) {
+ if(!(bill.journeyId||bill.journey?.id)||bill.registerData?.register?.dateMeaning!=='VESSEL')return undefined;
+ const {departureDate,arrivalDate}=require('./blWorkspace').effectiveSchedule(bill);
+ return {departureDate,arrivalDate};
+}
 function present(bill) {
- const data=normalize({},bill);
- return {...sea.present(bill),job:undefined,jobStatus:bill.job?.status,jobNumber:bill.job?.jobNumber,registerNumber:bill.registerNumber,...data,deleted:require('./registerLifecycle').isTrashed(bill),registerAmount:bill.registerAmount==null?null:new (require('@prisma/client').Prisma.Decimal)(bill.registerAmount).toFixed(2),amountMeaning:'UNCONFIRMED',archivedAt:bill.archivedAt||bill.registerData?.archivedAt||null,archivedById:bill.archivedById||bill.registerData?.archivedById||null,archived:Boolean(bill.archivedAt||bill.registerData?.archivedAt),documentAvailability:availability(bill),workflow:require('./shipmentWorkflow').status(bill),documentSummary:{internalStatus:bill.internalStatus,releaseStatus:bill.releaseStatus,receiptStatus:sea.receipt(bill)},dateWarning:data.register.dateMeaning==='UNCONFIRMED'?'Date meaning is unconfirmed; do not assume vessel, container, or document arrival.':null};
+ const data=normalize({},bill),linked=Boolean(bill.journeyId||bill.journey?.id),dates=effectiveRegisterDates(bill);
+ const journey=bill.journey?{...Object.fromEntries(['id','number','vesselName','voyageNumber','archivedAt','deletedAt','departureDate','arrivalDate','version'].map(k=>[k,bill.journey[k]])),deadlines:require('./journeys').deadlineDates(bill.journey)}:bill.journey;
+ return {...sea.present(bill),job:undefined,jobStatus:bill.job?.status,jobNumber:bill.job?.jobNumber,registerNumber:bill.registerNumber,...data,...(dates?{effectiveRegisterDates:dates}:{}),...(linked?{operational:require('./blWorkspace').operationalOf(bill),journey}:{}),deleted:require('./registerLifecycle').isTrashed(bill),registerAmount:bill.registerAmount==null?null:new (require('@prisma/client').Prisma.Decimal)(bill.registerAmount).toFixed(2),amountMeaning:'UNCONFIRMED',archivedAt:bill.archivedAt||bill.registerData?.archivedAt||null,archivedById:bill.archivedById||bill.registerData?.archivedById||null,archived:Boolean(bill.archivedAt||bill.registerData?.archivedAt),documentAvailability:availability(bill),workflow:require('./shipmentWorkflow').status(bill),documentSummary:{internalStatus:bill.internalStatus,releaseStatus:bill.releaseStatus,receiptStatus:sea.receipt(bill)},dateWarning:data.register.dateMeaning==='UNCONFIRMED'?'Date meaning is unconfirmed; do not assume vessel, container, or document arrival.':null};
 }
 function availability(bill) {
  const external=Boolean(bill.files?.some(row=>row.filename&&row.category==='PACKING_LIST')||bill.allocations?.some(row=>row.packingList?.document?.filename));const internal=require('./internalPacking').ready(bill);
@@ -25,7 +32,7 @@ async function create(tx,user,body) {
  const identity=await registerNumber(tx,body.registerNumber);
  const links=await require('./vessels').links(tx,body);
  const journey=await require('./journeys').forBill(tx,user,{...body,...links});
- const ops=normalize(body);const fields=sea.metadata({...body,billNumber,containers:ops.containers.map(({number,seal})=>({number,seal}))});
+ const ops=normalize(body,{},user);const fields=sea.metadata({...body,billNumber,containers:ops.containers.map(({number,seal})=>({number,seal}))});
  await sea.registerIdentity(tx,billNumber);
  const owner=await customer(tx);
  const job=await tx.jobOrder.create({data:{jobNumber:number('JOB'),jobType:'RECEIVER',title:billNumber?`BL ${billNumber}`:'Draf pengiriman',customerId:owner.id,originCity:fields.portOfLoading||'Unconfirmed',destCity:fields.portOfDischarge||'Unconfirmed',cargoDescription:ops.register.cargoDescription||'Unconfirmed',packages:0,currency:'IDR',recipientName:owner.name,createdById:user.id}});
@@ -40,7 +47,7 @@ async function create(tx,user,body) {
 }
 const STATUSES = sea.STATUSES;
 
-function normalize(body, before = {}) {
+function normalize(body, before = {}, user) {
   fail(body.register === undefined || body.register && typeof body.register==='object' && !Array.isArray(body.register), 'Register details must be an object');
   const previous=before.registerData || {};
   const input={...(previous.register||{}),...(body.register||{})};
@@ -60,7 +67,16 @@ function normalize(body, before = {}) {
   });
   const identities=sea.metadata({containers:merged}).containers;
   const containers=identities.map(data=>sea.operational(data,true));
-  return {...previous,register,containers};
+  const data={...previous,register,containers,...(body.cargoGroups!==undefined||previous.cargoGroups!==undefined?{cargoGroups:require('./blCargo').normalize(body.cargoGroups!==undefined?body.cargoGroups:previous.cargoGroups,containers)}:{})};
+  delete data.cargoMappingAcceptance;
+  const accepted=require('./blCargo').acceptance(body,before,data,user);
+  if(accepted)data.cargoMappingAcceptance=accepted;
+  return data;
+}
+// Keep legacy snapshot keys readable; complete editor evidence is additive only.
+function formSnapshot(bill) {
+ const keys=['version','contentVersion','registerNumber','registerAmount','registerIdentity','vesselId','voyageId','journeyId','registerData','containers','notes','reviewIssues','internalStatus','reviewedContentVersion','reviewedById','reviewedAt','reviewChecks','approvedSnapshot','releaseStatus','releaseMethod','releaseReference','releaseNote','releaseProofId','releasedAt','releasedById','documentId','document','files'];
+ return json({...sea.contentSnapshot(bill),...Object.fromEntries(keys.map(key=>[key,bill[key]])),receiptStatus:sea.receipt(bill)});
 }
 async function update(tx,user,id,body) {
  const before=await get(tx,id);
@@ -70,36 +86,47 @@ async function update(tx,user,id,body) {
  await sea.getBill(tx,before.jobId,id,body.version);
  const links=await require('./vessels').links(tx,body,before);
  if(before.journeyId){const parent=await tx.shippingJourney.findUnique({where:{id:before.journeyId}});require('./journeys').mutable(parent);fail(require('./journeys').compatible(parent,{...before,...body,...links}),'B/L identity differs from its vessel journey. Check the parent shipment.',409);}
- const ops=normalize(body,before);
+ const ops=normalize(body,before,user);
  if(body.containers!==undefined)await require('./driverOperations').assertBillChange(tx,before,ops.containers);
  const recapHash=before.registerData?.internalRecap?.valid?require('./packingRecap').fingerprint(before):null;
  const activeBons=(before.registerData?.driverBons||[]).filter(row=>!['COMPLETED','CANCELLED'].includes(row.status));
  for(const bon of activeBons)fail((bon.containerNumbers||[]).every(n=>ops.containers.some(c=>c.number===n)),`Kontainer masih terhubung ke bonrate ${bon.number}. Perbarui bonrate terlebih dahulu sebelum menghapus atau mengganti nomornya.`,409);
  const identity=ops.containers.map(({number,seal})=>({number,seal}));
  const sorted=rows=>JSON.stringify(rows.map(({number,seal})=>({number,seal:seal||null})).sort((a,b)=>a.number.localeCompare(b.number)));
- const identityKeys=['billNumber','documentKind','issueDate','onBoardDate','notifyPartyName','carrierName','vesselName','voyageNumber','portOfLoading','portOfDischarge','shipperName','consigneeName','packages','grossWeightKg','volumeCbm','reviewIssues','allocations'];
- const material=identityKeys.some(key=>body[key]!==undefined && JSON.stringify(body[key])!==JSON.stringify(before[key])) || sorted(identity)!==sorted(before.containers||[]);
+ const fields=sea.metadata({...before,...body,containers:identity});
+ const oldContent=sea.contentSnapshot(before),newContent=sea.contentSnapshot({...before,...fields});
+ delete oldContent.containers;delete newContent.containers;
+ const material=!isDeepStrictEqual(json(oldContent),json(newContent)) || fields.reviewIssues!==(before.reviewIssues??null) || body.allocations!==undefined&&!isDeepStrictEqual(json(body.allocations),json(before.allocations)) || sorted(identity)!==sorted(before.containers||[]);
+ const notes=body.notes===undefined?before.notes:text(body.notes,'Notes',3000,true);
+ const amountChanged=body.registerAmount!==undefined && (amount.registerAmount==null?before.registerAmount!=null:before.registerAmount==null||!amount.registerAmount.eq(before.registerAmount));
+ const manualChanged=!isDeepStrictEqual(json(ops),json(normalize({},before,user))) || amountChanged || notes!==before.notes || Object.entries({...registerIdentity,...links}).some(([key,value])=>value!==(before[key]??null));
+ if(!material&&!manualChanged)return present(before);
+ const revisionNote=text(body.revisionNote,'Revision note',2000,true);
  const headerBook=book=>[book?.departureDate,book?.arrivalDate,book?.cargoDescription];
  if(ops.operational?.packing && (material || JSON.stringify(ops.containers)!==JSON.stringify(before.registerData?.containers) || JSON.stringify(headerBook(ops.register))!==JSON.stringify(headerBook(before.registerData?.register)))) ops.operational={...ops.operational,packing:{...ops.operational.packing,headerStatus:'DRAFT'}};
  if(body.billNumber!==undefined) await sea.registerIdentity(tx,text(body.billNumber,'BL number',100,true),before);
- if(material) await sea.updateBill(tx,user,before.jobId,id,{...body,containers:identity});
+ // Defer only the helper's revision insert until register metadata is saved.
+ // This keeps its validation/invalidation and audit, with one revision per version.
+ let materialRevision;
+ if(material)await sea.updateBill(new Proxy(tx,{get(target,key){return key==='seaBillRevision'?{create:async({data})=>{materialRevision=data;return data;}}:Reflect.get(target,key);}}),user,before.jobId,id,{...body,containers:identity});
  await tx.seaBill.update({where:{id},data:{registerData:json(ops),...amount,...registerIdentity,...links,...(!material?{version:{increment:1},...(body.notes!==undefined?{notes:text(body.notes,'Notes',3000,true)}:{})}:{})}});
  await audit(tx,user,'BL_REGISTER_UPDATED','JobOrder',before.jobId,{seaBillId:id,before:before.registerData,after:ops,...amount,...registerIdentity});
  const saved=await get(tx,id);
+ await tx.seaBillRevision.create({data:{...(materialRevision||{billId:id,version:saved.version,action:'BL_REGISTER_UPDATED',createdById:user.id,note:revisionNote}),snapshot:{...materialRevision?.snapshot,...formSnapshot(saved),beforeForm:formSnapshot(before)}}});
  if(recapHash&&recapHash!==require('./packingRecap').fingerprint(saved))await require('./packingRecap').invalidateShared(tx,user,before);
- return present(saved);
+ return present(await get(tx,id));
 }
 async function list(tx,query={}) {
  const {pageMeta,pageOptions}=require('./pagination');pageOptions(query);
  const {where,orderBy,archiveWhere}=await require('./registerQuery').registerQuery(tx,query);
  const total=await tx.seaBill.count({where});const meta=pageMeta(total,query);
  const totalRegisters=await tx.seaBill.count({where:archiveWhere});
- const facts=await tx.seaBill.findMany({where,select:{id:true,contentVersion:true,registerNumber:true,billNumber:true,vesselName:true,voyageNumber:true,vesselId:true,voyageId:true,shipperName:true,consigneeName:true,portOfDischarge:true,vessel:{select:{name:true}},voyage:{select:{period:true}},portOfLoading:true,createdAt:true,containers:true,packages:true,volumeCbm:true,registerData:true,internalStatus:true,releaseStatus:true,document:{select:{filename:true}},files:{select:{id:true,category:true,filename:true,originalName:true,externalNumber:true,documentDate:true}},allocations:{select:{packingList:{select:{document:{select:{filename:true}}}}}},job:{select:{status:true}}}});
+ const facts=await tx.seaBill.findMany({where,select:{journeyId:true,journey:include.journey,id:true,contentVersion:true,registerNumber:true,billNumber:true,vesselName:true,voyageNumber:true,vesselId:true,voyageId:true,shipperName:true,consigneeName:true,portOfDischarge:true,vessel:{select:{name:true}},voyage:{select:{period:true}},portOfLoading:true,createdAt:true,containers:true,packages:true,volumeCbm:true,registerData:true,internalStatus:true,releaseStatus:true,document:{select:{filename:true}},files:{select:{id:true,category:true,filename:true,originalName:true,externalNumber:true,documentDate:true}},allocations:{select:{packingList:{select:{document:{select:{filename:true}}}}}},job:{select:{status:true}}}});
  const month=query.month||new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jayapura',year:'numeric',month:'2-digit'}).format(new Date());
  const summary={totalRegisters,filteredRegisters:total,periodRegisters:0,missingBL:0,missingPackingList:0,incompleteRegisters:0,activeBills:0,pendingPort:0,dooring:0,pendingEmpty:0,incompleteDocuments:0,freeTimeAlerts:0,deadlineAlerts:0,fieldInspectionPending:0};
  const vessels=new Map();const voyages=new Map();const vesselVoyages=new Map();
  for(const bill of facts){
-  const flags=availability(bill);const date=bill.registerData?.register?.arrivalDate||bill.createdAt;
+  const flags=availability(bill),dates=effectiveRegisterDates(bill);const date=dates?dates.arrivalDate:bill.registerData?.register?.arrivalDate||bill.createdAt;
   if(date&&new Date(date).toISOString().slice(0,7)===month)summary.periodRegisters++;
   if(!flags.billOfLading)summary.missingBL++;
   if(!flags.internalPackingList)summary.missingPackingList++;
@@ -159,10 +186,9 @@ async function charges(tx,user,id,body) {
   fail(!await tx.jobCharge.findFirst({where:{tariffKey}}),'This tariff is already proposed for this BL; use the existing charge',409);
  }
  for(const line of calculation.lines) {
-  const snapshot=json({billId:id,billNumber:bill.billNumber,registerNumber:bill.registerNumber,line,currency:'IDR',containerNumbers:present(bill).containers.map(row=>({number:row.number,size:row.size})),notice:require('./jptTariffs').NOTICE});
-  const charge=await tx.jobCharge.create({data:{jobId:bill.jobId,shipmentId:bill.shipmentId,kind:'REVENUE',status:'PROPOSED',description:`${line.description} — ${bill.billNumber||bill.id}: ${line.quantity} ${line.unit} × ${line.unitPrice}`.slice(0,300),estimatedAmount:require('./jpt').decimal(line.amount),tariffKey:`${id}:${line.tariffId}`,tariffSnapshot:snapshot,createdById:user.id,notes:require('./jptTariffs').NOTICE}});
-  await audit(tx,user,'CHARGE_PROPOSED','JobOrder',bill.jobId,{chargeId:charge.id,seaBillId:id,tariffSnapshot:snapshot});
-  approvals.push(await require('./director').submit(tx,user,'CHARGE_APPROVE',charge.id,{actualAmount:line.amount},'Explicit BL tariff selection; immutable price snapshot.'));
+  const snapshot=json({billId:id,billNumber:bill.billNumber,registerNumber:bill.registerNumber,line,currency:'IDR',approvalPolicy:'NONE',containerNumbers:present(bill).containers.map(row=>({number:row.number,size:row.size})),notice:require('./jptTariffs').NOTICE});
+  const charge=await tx.jobCharge.create({data:{jobId:bill.jobId,shipmentId:bill.shipmentId,kind:'REVENUE',status:'APPROVED',description:`${line.description} — ${bill.billNumber||bill.id}: ${line.quantity} ${line.unit} × ${line.unitPrice}`.slice(0,300),estimatedAmount:require('./jpt').decimal(line.amount),actualAmount:require('./jpt').decimal(line.amount),tariffKey:`${id}:${line.tariffId}`,tariffSnapshot:snapshot,createdById:user.id,notes:require('./jptTariffs').NOTICE}});
+  await audit(tx,user,'CHARGE_RECORDED','JobOrder',bill.jobId,{chargeId:charge.id,seaBillId:id,tariffSnapshot:snapshot});
   result.push(charge);
  }
  await tx.seaBill.update({where:{id},data:{version:{increment:1}}});

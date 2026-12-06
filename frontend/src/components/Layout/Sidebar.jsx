@@ -2,7 +2,7 @@ import { useBL as useLanguage } from '../../i18n/bl.mjs';
 import {useTransport} from '../../i18n/transport.mjs';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { LayoutDashboard, ClipboardList, Users, LogOut, Settings, PackageOpen, Calculator, ReceiptText, UserCheck, Building2, Ship } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Users, LogOut, Settings, PackageOpen, Calculator, ReceiptText } from 'lucide-react';
 import Brand from '../common/Brand';
 import LanguageSwitcher from '../common/LanguageSwitcher';
 
@@ -10,24 +10,23 @@ const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, exact: true },
   { to: '/bl-register', label: 'Pengiriman', icon: ClipboardList },
   { to: '/packing-lists', label: 'Packing List', icon: PackageOpen },
-  { to: '/driver-trips', label: 'Ritase & Upah', icon: ClipboardList },
-  { to: '/tariffs', label: 'Tarif & Biaya', icon: Calculator },
-  { to: '/billing-tax', label: 'Tagihan & Pajak', icon: ReceiptText },
-  { to: '/approvals', label: 'Persetujuan Direktur', icon: UserCheck },
+
 ];
 
 const ADMIN_ITEMS = [
-  { to: '/vessels', label: 'Kapal', icon: Ship },
-  { to: '/partners', label: 'Mitra/JPT', icon: Building2 },
+  { to: '/shipping-routes', label: 'Rute pengiriman', icon: Calculator },
+  { to: '/operating-costs', label: 'Jenis biaya operasional', icon: ReceiptText },
+
   { to: '/fleet-drivers', label: 'Kendaraan & Sopir', icon: Users },
-  { to: '/delivery-routes', label: 'Rute pengantaran', icon: ClipboardList },
-  { to: '/goods-types', label: 'Muatan', icon: PackageOpen },
+
+
+
   { to: '/users', label: 'Users', icon: Users },
 ];
 
 export default function Sidebar() {
   const {t:bl}=useLanguage(),{t:transport}=useTransport();
-  const tr=key=>['Kendaraan & Sopir','Ritase & Upah'].includes(key)?transport(key):bl(key);
+  const tr=key=>key==='Kendaraan & Sopir'?transport(key):bl(key);
   const { user, logout, isSuperAdmin } = useAuth();
   const navigate = useNavigate();
   const {pathname}=useLocation();
@@ -43,8 +42,9 @@ export default function Sidebar() {
   return (
     <aside className="app-sidebar w-60 flex-shrink-0 h-full min-h-0 flex flex-col border-r border-zinc-800 bg-zinc-950">
       {/* Logo */}
-      <div className="px-5 py-5 border-b border-zinc-800">
-        <Brand />
+      <div className="px-3 py-5 border-b border-zinc-800 flex items-center justify-between gap-2">
+        <div className="sidebar-brand min-w-0 [&_img]:w-10 [&_img]:h-12 [&_p:last-child]:max-w-[6.5rem] [&_p:last-child]:leading-tight"><Brand /></div>
+        <LanguageSwitcher compact />
       </div>
 
       {/* Nav */}
@@ -72,7 +72,7 @@ export default function Sidebar() {
 
       {/* User + Settings */}
       <div className="px-3 py-4 border-t border-zinc-800 space-y-1">
-        <div className="px-3 pb-3"><LanguageSwitcher /></div>
+
         <NavLink to="/settings" className={linkClass}>
           <Settings size={16} className="flex-shrink-0" />
           <span>{tr("Settings")}</span>

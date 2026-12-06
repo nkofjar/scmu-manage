@@ -1,0 +1,21 @@
+import {useEffect,useRef,useState} from 'react';
+import api from '../../api/client';
+import {Button} from '../../components/common';
+import {DataTable,DetailModal,Notice} from '../../components/jpt/Workspace';
+import {useBL} from '../../i18n/bl.mjs';
+export default function JourneySharedCostRecap(props){
+ return <ScopedSharedCostRecap key={props.journeyId} {...props}/>;
+}
+function ScopedSharedCostRecap({journeyId,onClose}){
+ const {t,language}=useBL(),[data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),epoch=useRef(0),downloadLock=useRef(false);
+ const label=(id,en)=>language==='en'?en:id;
+ const invalid=()=>label('Data rekapan biaya tidak tersedia atau tidak sesuai. Muat ulang data.','Cost recap data is unavailable or does not match. Reload the data.');
+ const validAmount=value=>value==null||(typeof value==='string'&&/^-?\d+(?:\.\d+)?$/.test(value));
+ const validText=value=>value==null||typeof value==='string';
+ const validReport=value=>value?.journey?.id===journeyId&&['vesselName','voyageNumber','period','destination'].every(key=>validText(value.journey[key]))&&Array.isArray(value.rows)&&value.rows.every(row=>row&&typeof row.id==='string'&&typeof row.description==='string'&&typeof row.status==='string'&&validText(row.currency)&&validAmount(row.actualAmount)&&validAmount(row.estimatedAmount))&&Array.isArray(value.totals)&&value.totals.every(row=>row&&validText(row.currency)&&validAmount(row.total))&&Number.isInteger(value.unknownCount)&&value.unknownCount>=0;
+ const load=async()=>{const token=++epoch.current;setData(null);setBusy(false);downloadLock.current=false;setError('');try{const r=await api.get(`/journeys/${journeyId}/shared-cost-recap`);if(token!==epoch.current)return;if(!validReport(r.data))throw Error(invalid());setData(r.data);}catch(e){if(token===epoch.current)setError(e.response?.data?.message||e.message);}};
+ useEffect(()=>{load();return()=>{epoch.current++;};},[journeyId]);
+ const download=async()=>{if(downloadLock.current||busy||!data)return;downloadLock.current=true;setBusy(true);setError('');const token=epoch.current;try{const r=await api.get(`/journeys/${journeyId}/shared-cost-recap.pdf`,{responseType:'blob'});if(token!==epoch.current)return;if(!(r.data instanceof Blob)||await r.data.slice(0,5).text()!=='%PDF-')throw Error(invalid());if(token!==epoch.current)return;const url=URL.createObjectURL(r.data),a=document.createElement('a');a.href=url;a.download='rekapan-biaya-bersama.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){if(token===epoch.current)setError(e.message);}finally{if(token===epoch.current){downloadLock.current=false;setBusy(false);}}};
+ const close=()=>{epoch.current++;onClose?.();};
+ return <DetailModal title="Rekapan biaya" onClose={close} actions={<Button disabled={busy||!data} onClick={download}>{t('Unduh PDF')}</Button>}><div data-journey-shared-cost-recap className="space-y-4"><Notice message={error}/>{error&&<Button variant="secondary" onClick={load}>{t('Muat ulang')}</Button>}{data?<><h2 className="font-semibold">{data.journey.vesselName} / {data.journey.voyageNumber}</h2><p>{data.journey.period} · {data.journey.destination}</p><p className="text-sm">{label('Khusus biaya bersama. Bukan bukti pembayaran. Estimasi tidak termasuk subtotal aktual.','Shared costs only. Not proof of payment. Estimates are excluded from actual subtotals.')}</p><DataTable rows={data.rows} columns={[{key:'description',label:t('Uraian'),primary:true},{key:'currency',label:t('Mata uang'),render:r=>r.currency||'—'},{key:'status',label:'Status',render:r=>t(r.status)},{key:'actualAmount',label:label('Nominal aktual','Actual amount'),render:r=>r.status==='APPROVED'?(r.actualAmount??label('Belum tersedia','Unavailable')):'—'},{key:'estimatedAmount',label:label('Estimasi','Estimate'),render:r=>r.estimatedAmount??'—'}]}/>{data.totals.map(r=><p key={r.currency||'unknown'}>{label('Subtotal aktual','Actual subtotal')} {r.currency||'—'}: <strong>{r.total??label('Belum tersedia','Unavailable')}</strong></p>)}{!!data.unknownCount&&<p>{label('Nominal aktual belum tersedia','Actual amount unavailable')}: {data.unknownCount}</p>}</>:!error&&<p>{t('Memuat…')}</p>}</div></DetailModal>;
+}

@@ -1,6 +1,6 @@
 const owners={BL:['DRAFT','FINAL','LEGACY','BILL_OF_LADING'],PACKING:['PACKING_LIST','INTERNAL_PACKING_LIST','PACKING_HEADER','INTERNAL_PACKING_RECAP'],DRIVER:['DELIVERY_RECEIPT','POD','DRIVER_BON']};
 export const documentOwner=category=>Object.keys(owners).find(owner=>owners[owner].includes(category))||'SUPPORTING';
-export const documentOptions=owner=>owner==='BL'?[['DRAFT','B/L draft'],['FINAL','B/L final']]:owner==='PACKING'?[['PACKING_LIST','Packing List mitra']]:[['SUPPORTING','Dokumen pendukung'],['RECEIVING_REPORT','Berita Acara'],['PAYMENT_PROOF','Bukti pembayaran sopir'],['DELIVERY_ORDER','Delivery Order (DO)'],['INVOICE','Invoice'],['MANIFEST','Manifest'],['WAYBILL','Surat jalan'],['TAX_INVOICE','Faktur pajak'],['PPH23_CERTIFICATE','Bukti potong PPh 23'],['RELEASE','Bukti pelepasan pelayaran']];
+export const documentOptions=owner=>owner==='BL'?[['DRAFT','B/L draft'],['FINAL','B/L final']]:owner==='PACKING'?[['PACKING_LIST','Packing List mitra']]:[['SUPPORTING','Dokumen pendukung'],['RECEIVING_REPORT','Berita Acara'],['PAYMENT_PROOF','Bukti pembayaran sopir'],['DELIVERY_ORDER','Delivery Order (DO)'],['INVOICE','Invoice'],['MANIFEST','Manifest'],['WAYBILL','Surat jalan'],['RELEASE','Bukti pelepasan pelayaran']];
 export const isReceiptReference=(file,owner)=>owner==='SUPPORTING'&&['DELIVERY_RECEIPT','POD'].includes(file.category);
 export const documentVisible=(file,owner)=>documentOwner(file.category)===owner||isReceiptReference(file,owner);
 export const evidenceIds=file=>file.evidenceIds||[file.evidenceId||file.id];

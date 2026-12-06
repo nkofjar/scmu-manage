@@ -21,8 +21,8 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: scmu_backend
     restart: unless-stopped
     depends_on:
@@ -38,12 +38,12 @@ services:
     ports:
       - "5000:5000"
     volumes:
-      - uploads_data:/app/uploads
+      - uploads_data:/app/backend/uploads
 
   frontend:
     build:
-      context: ./frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: frontend/Dockerfile
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:5000}
     container_name: scmu_frontend

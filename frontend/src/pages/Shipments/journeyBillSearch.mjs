@@ -1,7 +1,8 @@
+import {isRegisterDeleted} from '../BL/registerModel.mjs';
 export const canonicalContainer=value=>String(value??'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 export function searchJourneyBills(bills,query=''){
  const key=canonicalContainer(query);
- return bills.filter(b=>!b.deleted).map(b=>({...b,matchedContainers:(b.containers||[]).filter(c=>key&&canonicalContainer(c.number).includes(key)).map(c=>c.number)})).filter(b=>!key||b.matchedContainers.length);
+ return bills.filter(b=>!isRegisterDeleted(b)).map(b=>({...b,matchedContainers:(b.containers||[]).filter(c=>key&&canonicalContainer(c.number).includes(key)).map(c=>c.number)})).filter(b=>!key||b.matchedContainers.length);
 }
 export function containerMatchParts(value,query){
  const text=String(value??''),key=canonicalContainer(query),start=key?canonicalContainer(text).indexOf(key):-1;

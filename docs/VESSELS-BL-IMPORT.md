@@ -1,3 +1,5 @@
+> **HISTORIS — bukan panduan operasional saat ini.** Dokumen ini merekam implementasi/pengujian terdahulu; nama menu, API, aturan direktur/jatah/payroll, perintah setup dan hasil tes di bawah tidak membuktikan fitur aktif atau hasil checkout sekarang. Jangan jalankan prosedur/migrasi/seed/tes live dari catatan ini tanpa verifikasi dan izin terpisah. Gunakan [CURRENT-WORKFLOW](CURRENT-WORKFLOW.md), [CODE-CLEANUP](CODE-CLEANUP.md), dan [README](../README.md). Restart rutin menggunakan runtime-only, bukan SkipSeed.
+
 # Kapal, pembacaan B/L lokal, dan rekap PL internal
 
 Gunakan Node.js 22.13+ dalam seri 22, atau Node.js 24+. Setelah menarik perubahan, jalankan `npm ci` di backend dan frontend, `npx prisma generate`, serta `npx prisma migrate deploy` dengan database tujuan yang benar. Untuk demo lokal yang sudah tersedia: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-demo.ps1 -SkipSeed`. Jangan menjalankan ulang seed lama pada database operasional.

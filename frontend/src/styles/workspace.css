@@ -1,4 +1,10 @@
 /* Staff workspace palette. The login and SCMU brand keep their dark surfaces. */
+.app-workspace .btn.journey-action-add { background:#1d4ed8; border-color:#1d4ed8; color:#fff; }
+.app-workspace .btn.journey-action-packing { background:#fb923c; border-color:#ea580c; color:#17233b; }
+.app-workspace .btn.journey-action-recap { background:#facc15; border-color:#ca8a04; color:#17233b; }
+.app-workspace .btn.journey-action-add:hover:not(:disabled) { background:#1e40af; }
+.app-workspace .btn.journey-action-packing:hover:not(:disabled) { background:#fdba74; }
+.app-workspace .btn.journey-action-recap:hover:not(:disabled) { background:#fde047; }
 .app-workspace,
 body[data-app-theme="light"] .modal-overlay {
   --color-bg: #f4f7fb;
@@ -85,7 +91,7 @@ body[data-app-theme="light"] [data-table-toolbar] [data-selected-row-actions] a 
 .bl-back { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 8px 12px; border: 1px solid #dbe3ee; border-radius: 9px; color: #475569; background: white; font-size: 13px; font-weight: 500; }
 .bl-back:hover { background: #f1f5f9; color: #1d4ed8; }
 .bl-header-title { min-width: 0; flex: 1; }
-.bl-header-title h1 { margin: 0; font-family: 'DM Sans', sans-serif; font-size: 19px; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; letter-spacing: -.025em; }
+.bl-header-title h1 { margin: 0; font-family: system-ui, 'Segoe UI', sans-serif; font-size: 19px; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; letter-spacing: -.025em; }
 .bl-header-title p { color: #64748b; font-size: 12px; margin: 4px 0 0; overflow-wrap: anywhere; }
 .bl-header-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .bl-status { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid; }
@@ -172,7 +178,10 @@ body[data-app-theme="light"] [data-table-toolbar] [data-selected-row-actions] a 
   .app-sidebar > div:last-child > a span, .app-sidebar > div:last-child > div:last-child > div { display: none; }
   .app-sidebar > div:last-child > div:last-child { justify-content: center; padding: 10px; }
   .app-sidebar nav a { justify-content: center; padding: 12px; }
-  .app-sidebar > div:first-child > * { overflow: hidden; width: 52px; }
+  .app-sidebar > div:first-child { flex-direction: column; gap: 8px; }
+  .app-sidebar .sidebar-brand { overflow: hidden; width: 52px; }
+  .app-sidebar [data-language-picker] { overflow: visible; width: auto; }
+  .app-sidebar .language-popup { left: 0; right: auto; }
   .bl-route { gap: 10px; padding: 20px 16px; }
   .bl-route strong { font-size: 18px; }
   .bl-section-heading, .bl-section-content { padding-left: 16px; padding-right: 16px; }

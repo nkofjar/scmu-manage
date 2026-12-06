@@ -20,10 +20,16 @@ function assertContainerIdentity(bill,parent,containerNumber){
 // The aggregate helper is private; check the persisted identity against this B/L,
 // never normalize it first (normalization would overwrite a stale stored size).
 function currentWorkContainer(bill,work){
+ require('./driverDeliveries').validateSelection({bills:[bill]},work);
  const current=register.normalize({},bill).containers.find(c=>key(c.number)===work.containerKey);
  fail(current&&String(current.size)===String(work.size),'Identitas atau ukuran kontainer pada B/L berubah. Periksa pekerjaan.',409);
  fail(!work.billId||work.billId===bill.id,'B/L yang dipilih tidak lagi memuat kontainer pekerjaan ini.',409);
  return current;
+}
+function deleteBlockedReason(bill,parent,work){
+ if(parent.archivedAt||parent.deletedAt||bill.archivedAt||bill.registerData?.archivedAt||isTrashed(bill))return 'B/L atau pengiriman di arsip/Sampah hanya dapat dibaca.';
+ if(require('./driverDeliveries').billIds(work).some(id=>id!==bill.id))return 'Pekerjaan bersama tidak dapat dihapus dari B/L ini.';
+ return operations.payrollDeleteBlockedReason(operations.state(parent),work);
 }
 function projectWork(bill,parent,work){
  const allowed=new Set(receiptFiles(bill).map(f=>f.id));
@@ -31,14 +37,20 @@ function projectWork(bill,parent,work){
  if(delivery.hasChildren(work)){
   const children=work.deliveries.filter(d=>d.billId===bill.id).map(d=>({...structuredClone(d),evidenceFileIds:(d.evidenceFileIds||[]).filter(id=>allowed.has(id))}));
   const sharedWork=delivery.billIds(work).some(id=>id!==bill.id);
-  const safe=['recordingPolicy','id','number','status','driverId','driverName','vehicleId','vehicleNumber','rateType','taskDate','createdAt','updatedAt','verifiedAt','receivedDate'];
-  const result={...Object.fromEntries(safe.filter(k=>work[k]!==undefined).map(k=>[k,work[k]])),bonrateIssued:operations.bonrateIssued(work),billId:work.billId,sharedWork,readOnly:sharedWork,deliveries:children,evidenceFileIds:[...new Set(children.flatMap(d=>d.evidenceFileIds))],items:children.flatMap(d=>d.items),containerNumber:children[0]?.containerNumber||null,destination:children.map(d=>d.destination).filter(Boolean).join('; ')};
+  const safe=['economicPurpose','expenseSnapshot','revenueSnapshot','truckingType','containerNumbers','containers','tariffArea','tripCount','cargoCategory','tariffRegion','actualWeightKg','wageUnit','wageSnapshot','carrierName','recordingPolicy','id','number','status','driverId','driverName','vehicleId','vehicleNumber','driverEmploymentType','vehicleOwnershipType','driverCompanyId','vehicleCompanyId','driverCompanyName','vehicleCompanyName','rateType','taskDate','createdAt','updatedAt','verifiedAt','receivedDate'];
+  const result={...Object.fromEntries(safe.filter(k=>work[k]!==undefined).map(k=>[k,work[k]])),deleteBlockedReason:deleteBlockedReason(bill,parent,work),bonrateIssued:operations.bonrateIssued(work),billId:work.billId,sharedWork,readOnly:sharedWork,deliveries:children,evidenceFileIds:[...new Set(children.flatMap(d=>d.evidenceFileIds))],items:children.flatMap(d=>d.items),containerNumber:children[0]?.containerNumber||null,destination:children.map(d=>d.destination).filter(Boolean).join('; ')};
+  if(sharedWork){
+   const owned=new Set(register.normalize({},bill).containers.map(c=>key(c.number)));
+   if(Array.isArray(result.containerNumbers))result.containerNumbers=result.containerNumbers.filter(n=>owned.has(key(n)));
+   if(Array.isArray(result.containers))result.containers=structuredClone(result.containers.filter(c=>owned.has(key(c.number))));
+   for(const field of ['expenseSnapshot','wageSnapshot','revenueSnapshot'])if(result[field]){result[field]=structuredClone(result[field]);if(Array.isArray(result[field].pricingBasis?.containers))result[field].pricingBasis.containers=result[field].pricingBasis.containers.filter(c=>owned.has(key(c.number)));}
+  }
   result.evidenceStatus=['SUBMITTED','VERIFIED'].includes(work.status)||work.payrollId?'IN_BON':result.evidenceFileIds.length?'UPLOADED':'MISSING';
-  if(!sharedWork){result.containerNumber=work.containerNumber;result.routeId=work.routeId||null;result.routeSnapshot=structuredClone(work.routeSnapshot||null);result.origin=work.origin||null;result.size=work.size;result.containerKey=work.containerKey;if(['DRAFT','REJECTED'].includes(work.status)&&!work.payrollId)try{delivery.validate(parent,work);operations.ready(work);result.evidenceStatus='READY';}catch(error){if(![409,422].includes(error.status))throw error;}}
+  if(!sharedWork){result.notes=work.notes||null;result.receiptReference=work.receiptReference||null;result.containerNumber=work.containerNumber;result.routeId=work.routeId||null;result.routeSnapshot=structuredClone(work.routeSnapshot||null);result.origin=work.origin||null;result.destination=work.destination||null;result.size=work.size;result.containerKey=work.containerKey;if(['DRAFT','REJECTED'].includes(work.status)&&!work.payrollId)try{currentWorkContainer(bill,work);delivery.validate(parent,work);operations.ready(work);result.evidenceStatus='READY';}catch(error){if(![409,422].includes(error.status))throw error;}}
   return result;
  }
- const fields=['recordingPolicy','driverId','vehicleId','driverEmploymentType','vehicleOwnershipType','driverCompanyId','vehicleCompanyId','driverCompanyName','vehicleCompanyName','taskDate','instructions','dispatches','id','number','status','containerNumber','containerKey','size','driverName','vehicleNumber','origin','destination','rateType','receivedDate','receiptReference','items','notes','reason','createdAt','updatedAt','verifiedAt','payrollId'];
- const result={...Object.fromEntries(fields.filter(k=>work[k]!==undefined).map(k=>[k,work[k]])),bonrateIssued:operations.bonrateIssued(work),billId:bill.id,evidenceFileIds:(work.evidenceFileIds||[]).filter(fileId=>allowed.has(fileId))};
+ const fields=['economicPurpose','expenseSnapshot','revenueSnapshot','truckingType','containerNumbers','containers','tariffArea','tripCount','cargoCategory','tariffRegion','actualWeightKg','wageUnit','wageSnapshot','carrierName','recordingPolicy','driverId','vehicleId','driverEmploymentType','vehicleOwnershipType','driverCompanyId','vehicleCompanyId','driverCompanyName','vehicleCompanyName','taskDate','instructions','dispatches','id','number','status','containerNumber','containerKey','size','driverName','vehicleNumber','origin','destination','rateType','receivedDate','receiptReference','items','notes','reason','createdAt','updatedAt','verifiedAt','payrollId'];
+ const result={...Object.fromEntries(fields.filter(k=>work[k]!==undefined).map(k=>[k,work[k]])),deleteBlockedReason:deleteBlockedReason(bill,parent,work),bonrateIssued:operations.bonrateIssued(work),billId:bill.id,evidenceFileIds:(work.evidenceFileIds||[]).filter(fileId=>allowed.has(fileId))};
  result.evidenceStatus=['SUBMITTED','VERIFIED'].includes(work.status)||work.payrollId?'IN_BON':result.evidenceFileIds.length?'UPLOADED':'MISSING';
  if(['DRAFT','REJECTED'].includes(work.status)&&result.evidenceFileIds.length){try{assertEvidence(bill,work.evidenceFileIds);assertContainerIdentity(bill,parent,work.containerNumber||work.containerKey);currentWorkContainer(bill,work);operations.ready(work);operations.normalizeWork(work,{...parent,files:[],bills:[bill]},work);result.evidenceStatus='READY';}catch(error){if(![409,422].includes(error.status))throw error;}}
  return result;
@@ -46,7 +58,7 @@ function projectWork(bill,parent,work){
 async function list(tx,id){
  const {bill,parent,containers,owns}=await context(tx,id),ops=operations.state(parent);
  const files=receiptFiles(bill).map(f=>({id:f.id,evidenceId:f.id,category:f.category,originalName:f.originalName,mimeType:f.mimeType,size:f.size,source:'BILL',endpoint:`/bl-register/${id}/files/${f.id}`}));
- const works=ops.works.filter(owns).map(work=>projectWork(bill,parent,work));
+ const works=await Promise.all(ops.works.filter(owns).map(async work=>{const result=projectWork(bill,parent,work);if(!result.deleteBlockedReason)try{await deletionCosts(tx,{bill,parent},work);}catch(error){if(error.status!==409)throw error;result.deleteBlockedReason=error.message;}return result;}));
  return {journeyId:parent.id,version:parent.version,billVersion:bill.version,readOnly:!!(parent.archivedAt||parent.deletedAt||bill.archivedAt||bill.registerData?.archivedAt||isTrashed(bill)),works,containers:containers.map(c=>({number:c.number,size:c.size,seal:c.seal,billIds:[id]})),files,mappingRequired:ops.works.some(w=>!w.billId&&!owns(w)&&containers.some(c=>key(c.number)===key(w.containerNumber||w.containerKey)))};
 }
 async function writable(tx,user,id,version){
@@ -61,18 +73,50 @@ async function saveWork(tx,user,id,workId,body){
  fail(!before||!require('./driverDeliveries').billIds(before).some(b=>b!==id),'Pekerjaan bersama harus diubah melalui pengiriman.',409);
  fail(input&&typeof input==='object','Isi pekerjaan angkut.');fail(!input.billId||input.billId===id,'Pekerjaan harus tetap pada B/L ini.');
  fail(!input.deliveries?.some(d=>d.billId!==id),'Pengantaran lintas B/L harus dicatat melalui pengiriman.',409);
- assertContainerIdentity(ctx.bill,ctx.parent,input.containerNumber);
+ for(const n of require('./driverDeliveries').selection(input,before))assertContainerIdentity(ctx.bill,ctx.parent,n);
  if(!input.deliveries&&!before?.deliveries)assertEvidence(ctx.bill,input.evidenceFileIds??before?.evidenceFileIds??[]);
  const saved=await operations.saveWork(tx,user,ctx.parent.id,workId,{version:body.version,work:{...input,billId:id}});
  return projectWork(ctx.bill,ctx.parent,saved);
 }
 async function transition(tx,user,id,workId,body){
+ fail(body.status==='CANCELLED','Alur pengajuan/verifikasi pekerjaan telah dinonaktifkan.',410);
  const ctx=await writable(tx,user,id,body.version),work=selectedWork(ctx,workId);
  fail(!require('./driverDeliveries').billIds(work).some(b=>b!==id),'Pekerjaan bersama harus diubah melalui pengiriman.',409);
  assertContainerIdentity(ctx.bill,ctx.parent,work.containerNumber||work.containerKey);
- if(['SUBMITTED','VERIFIED'].includes(body.status)){if(!require('./driverDeliveries').hasChildren(work))assertEvidence(ctx.bill,work.evidenceFileIds||[]);currentWorkContainer(ctx.bill,work);}
+
  const saved=await operations.transition(tx,user,ctx.parent.id,workId,body);
  return projectWork(ctx.bill,ctx.parent,saved);
+}
+async function deletionCosts(tx,ctx,work){
+ const revenue=work.economicPurpose==='COMPANY_REVENUE',metadata=revenue?work.revenue:work.operationalCost;
+ const charges=await tx.jobCharge.findMany({where:{OR:[{tariffKey:'OPS_WORK:'+work.id},...(metadata?.chargeId?[{id:metadata.chargeId}]:[]),{tariffSnapshot:{path:['workId'],equals:work.id}},{tariffSnapshot:{path:['driverPayrollSnapshot','workIds'],array_contains:[work.id]}}]},include:{payments:true,invoiceItem:true}});
+ fail(!metadata?.chargeId||charges.some(c=>c.id===metadata.chargeId),'Referensi transaksi bonrate tidak tersedia; periksa keterkaitan sebelum menghapus.',409);
+ for(const c of charges){const s=c.tariffSnapshot;
+  fail(c.kind===(revenue?'REVENUE':'COST')&&c.jobId===ctx.bill.jobId&&s?.type===(revenue?'BONRATE_REVENUE':'OPERATIONAL_COST')&&(!revenue||s.economicPurpose==='COMPANY_REVENUE')&&(work.economicPurpose!=='OPERATIONAL_EXPENSE'||s.economicPurpose==='OPERATIONAL_EXPENSE')&&s.source==='BONRATE'&&s.billId===ctx.bill.id&&s.journeyId===ctx.parent.id&&s.workId===work.id&&!s.driverPayrollSnapshot&&!s.driverBonId&&(c.tariffKey==null||c.tariffKey==='OPS_WORK:'+work.id),'Pekerjaan terkait transaksi lain atau transaksi milik B/L berbeda dan tidak dapat dihapus.',409);
+  fail(!(c.payments||[]).length&&!c.invoiceItem,'Biaya bonrate terkait pembayaran/invoice dan tidak dapat dihapus.',409);
+ }
+ // Historical director approvals alone are not financial links.
+ return charges;
+}
+async function deleteWork(tx,user,id,workId,body){
+ const ctx=await writable(tx,user,id,body.version),work=selectedWork(ctx,workId),ops=operations.state(ctx.parent);
+ fail(!require('./driverDeliveries').billIds(work).some(b=>b!==id),'Pekerjaan bersama harus dihapus melalui pengiriman.',409);
+ await require('./jpt').mutableJob(tx,ctx.bill.jobId);
+ const payrollReason=operations.payrollDeleteBlockedReason(ops,work);fail(!payrollReason,payrollReason,409);
+ const dispatches=work.dispatches||[];
+ fail(!work.bonrateIssued||dispatches.some(d=>d.documentType==='BONRATE'),'Bonrate ditandai terbit tetapi PDF tersimpan tidak tersedia; periksa riwayat sebelum menghapus.',409);
+ for(const d of dispatches){
+  fail(d.id&&d.workId===workId&&d.journeyId===ctx.parent.id&&d.billId===id&&!(d.billIds||[]).some(b=>b!==id)&&!(d.deliveries||[]).some(child=>child.billId!==id),'Riwayat dokumen tidak dapat dipertahankan dengan aman pada B/L ini.',409);
+  require('./driverDispatch').pdf(d);
+ }
+ const charges=[...await deletionCosts(tx,ctx,work)];
+ if(dispatches.length)ops.archivedDispatches=[...(ops.archivedDispatches||[]),...structuredClone(dispatches)];
+ for(const charge of charges)await tx.jobCharge.delete({where:{id:charge.id}});
+ if(charges.length)await tx.seaBill.update({where:{id},data:{version:{increment:1}}});
+ ops.works=ops.works.filter(w=>w.id!==workId);
+ await tx.shippingJourney.update({where:{id:ctx.parent.id},data:{data:{...ctx.parent.data,driverOperations:ops},version:{increment:1}}});
+ await require('./jpt').audit(tx,user,'DRIVER_WORK_DELETED','ShippingJourney',ctx.parent.id,{seaBillId:id,workId});
+ return {id:workId,deleted:true,version:Number(body.version)+1};
 }
 async function attachEvidence(tx,user,id,body,file){
  const {bill,parent}=await writable(tx,user,id,body.version);
@@ -83,4 +127,4 @@ async function attachEvidence(tx,user,id,body,file){
  await audit(tx,user,'DRIVER_BILL_EVIDENCE_ATTACHED','JobOrder',bill.jobId,{seaBillId:id,fileId:saved.id});
  return {id:saved.id,version:parent.version+1};
 }
-module.exports={list,saveWork,transition,attachEvidence,context,writable,selectedWork,assertContainerIdentity,currentWorkContainer,projectWork};
+module.exports={list,saveWork,transition,deleteWork,attachEvidence,context,writable,selectedWork,assertContainerIdentity,currentWorkContainer,projectWork};

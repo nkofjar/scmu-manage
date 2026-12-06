@@ -1,3 +1,5 @@
+> **HISTORIS — bukan panduan operasional saat ini.** Dokumen ini merekam implementasi/pengujian terdahulu; nama menu, API, aturan direktur/jatah/payroll, perintah setup dan hasil tes di bawah tidak membuktikan fitur aktif atau hasil checkout sekarang. Jangan jalankan prosedur/migrasi/seed/tes live dari catatan ini tanpa verifikasi dan izin terpisah. Gunakan [CURRENT-WORKFLOW](CURRENT-WORKFLOW.md), [CODE-CLEANUP](CODE-CLEANUP.md), dan [README](../README.md). Restart rutin menggunakan runtime-only, bukan SkipSeed.
+
 # Penghapusan lampiran pengiriman
 
 Menu operasional bernama **Pengiriman** (English: **Shipments**). Alamat `/bl-register` tetap dipertahankan agar tautan dan sumber navigasi yang sudah ada tetap berlaku.

@@ -146,7 +146,7 @@ test('legacy metadata and create/update reject supplied invalid operational fiel
   assert.equal(clean.containers[0].gateOutAt, '2026-10-01T00:00:00.000Z');
 });
 
-test('register operational save overrides stale legacy extras consistently after reload, summary and closure', async () => {
+test('register operational save overrides stale legacy extras consistently after reload and summary', async () => {
   const { tx, state } = store();
   let saved = await register.create(tx, staff, { billNumber: 'PRECEDENCE', containers: [{ number: 'A', seal: 'document-seal', driverName: 'Initial' }] });
   const bill = state.bills[0];
@@ -165,7 +165,7 @@ test('register operational save overrides stale legacy extras consistently after
   assert.equal(listed.summary.pendingPort, 0);
   assert.equal(listed.summary.pendingEmpty, 0);
   Object.assign(bill, { internalStatus: 'SEA_MATCHED', reviewedContentVersion: 1, releaseStatus: 'SEA_RELEASE_CONFIRMED', releaseProofId: 'proof' });
-  assert.doesNotThrow(() => sea.checkSeaClosure({ jobType: 'RECEIVER', shipments: [bill.shipment], seaBills: [bill] }));
+  assert.equal(register.present(bill).containers[0].emptyReturnedAt, '2026-10-02T00:00:00.000Z');
   const changed = register.normalize({ containers: [{ number: 'A', seal: 'new-document-seal', driverName: 'Explicit' }] }, bill);
   assert.equal(changed.containers[0].driverName, 'Explicit');
   assert.equal(changed.containers[0].seal, 'new-document-seal');

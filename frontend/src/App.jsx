@@ -9,15 +9,17 @@ import BLDetail from './pages/BL/BLDetail';
 import UserManagement from './pages/Users/UserManagement';
 import SettingsPage from './pages/Settings/SettingsPage';
 import PackingOverview from './pages/Shipments/JourneyPackingOverview';
-import BillingTax from './pages/Operations/BillingTax';
+
 import TariffCosts from './pages/Operations/TariffCosts';
-import DirectorApprovals from './components/jpt/DirectorApproval';
-import CompanyList from './pages/Companies/CompanyList';
+import ShippingRoutes from './pages/BL/JPTTariffs';
+
 import FleetDrivers from './pages/Fleet/FleetDrivers';
-import DriverTrips from './pages/Operations/DriverTrips';
+
 import DeliveryRoutes from './pages/Masters/DeliveryRoutes';
-import GoodsTypes from './pages/Masters/GoodsTypes';
-import Vessels,{VesselDetail} from './pages/Vessels';
+
+import OperatingCosts from './pages/Masters/OperatingCosts';
+
+
 import { LanguageProvider } from './i18n/LanguageContext';
 
 function ProtectedRoute({ children }) {
@@ -41,16 +43,13 @@ function AppRoutes() {
         <Route path="bl-register/:id" element={<BLDetail />} />
         <Route path="packing-lists" element={<PackingOverview />} />
         <Route path="fleet-drivers" element={<FleetDrivers />} />
-        <Route path="driver-trips" element={<DriverTrips />} />
+
         <Route path="delivery-routes" element={<DeliveryRoutes />} />
-        <Route path="goods-types" element={<GoodsTypes />} />
+
+        <Route path="operating-costs" element={<OperatingCosts />} />
         <Route path="tariffs" element={<TariffCosts />} />
-        <Route path="billing-tax" element={<BillingTax />} />
-        <Route path="approvals" element={<DirectorApprovals />} />
-        <Route path="partners" element={<CompanyList />} />
-        <Route path="vessels" element={<Vessels />} />
-        <Route path="vessels/:id" element={<VesselDetail />} />
-        <Route path="vessels/:id/voyages/:voyageId" element={<VesselDetail />} />
+        <Route path="shipping-routes" element={<ShippingRoutes />} />
+
         <Route path="users" element={<UserManagement />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>

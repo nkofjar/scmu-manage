@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import api from '../../api/client';
 import {Button} from '../../components/common';
 import {DataTable,DetailModal,Notice} from '../../components/jpt/Workspace';
@@ -8,6 +8,7 @@ import {packingImportBill} from './packingBillScope.mjs';
 import {isSharedDocument} from './billScope.mjs';
 import {isRegisterArchived} from './registerModel.mjs';
 import {printPartnerSummary,summaryTotals} from './partnerSummaryPrint.mjs';
+import {partnerRecipientName} from '../../../../shared/partnerRecipientName.mjs';
 const headers=[['partnerName','Nama mitra'],['vesselName','Kapal pada sumber'],['voyageNumber','Voyage pada sumber'],['billNumber','Nomor B/L pada sumber'],['departureDate','Tanggal berangkat pada sumber'],['arrivalDate','Tanggal tiba pada sumber'],['storageDate','Tanggal storage pada sumber'],['demurrageDate','Tanggal demurrage pada sumber']];
 const quantityText=rows=>rows.map(q=>`${q.quantity??'—'} ${q.unit}`).join('; ')||'—';
 export default function PartnerPackingSummary(props){
@@ -26,15 +27,17 @@ function SourceReference({bill,file,onClose}){
  {original&&<DetailModal title={t('Referensi file asli — bukan ringkasan muatan B/L ini')} onClose={()=>setOriginal(false)}><DocumentPreview endpoint={`/bl-register/${bill.id}/files/${file.id}`} name={file.originalName} mimeType={file.mimeType}/></DetailModal>}
  </DetailModal>;
 }
-function BillPackingSummary({bill,file,onClose,onSaved}){
+function BillPackingSummary({bill,file,onClose,onSaved,readOnly=false}){
  const {t,locale}=useBL(),[data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[editing,setEditing]=useState(false),[original,setOriginal]=useState(false),[reviewed,setReviewed]=useState(false),[dirty,setDirty]=useState(false);
- const readonly=isRegisterArchived(bill)||['CLOSED','CANCELLED'].includes(bill.jobStatus),endpoint=`/bl-register/${bill.id}/partner-summary/${file.id}`;
+ const readonly=readOnly||isRegisterArchived(bill)||['CLOSED','CANCELLED'].includes(bill.jobStatus),endpoint=`/bl-register/${bill.id}/partner-summary/${file.id}`,gate=useRef(true),alive=useRef(true),outputLock=useRef(false);
+ gate.current=readonly;
+ useEffect(()=>{alive.current=true;return()=>{alive.current=false;gate.current=true;};},[]);
  useEffect(()=>{const controller=new AbortController();api.get(endpoint,{signal:controller.signal}).then(r=>{setData(r.data);setReviewed(Boolean(r.data.saved));setEditing(!r.data.rows.length);}).catch(e=>{if(e.code!=='ERR_CANCELED')setError(e.response?.data?.message||e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();},[endpoint]);
  const change=patch=>{setData(old=>({...old,...patch,...(patch.rows?{totals:summaryTotals(patch.rows)}:{})}));setDirty(true);setReviewed(false);setError('');};
  const row=(index,patch)=>change({rows:data.rows.map((r,i)=>i===index?{...r,...patch}:r)});
  const valid=data?.rows.length&&data.rows.every(r=>(r.containerNumber?.trim()||r.recipients.some(n=>n.trim()))&&r.quantities.every(q=>q.unit?.trim()&&(q.quantity==null||q.quantity===''||/^\d+$/.test(String(q.quantity)))));
- const save=async()=>{if(data.saved&&!dirty)return data;const current=(await api.put(endpoint,{version:data.version,sourceHash:data.sourceHash,summary:{header:data.header,rows:data.rows},confirmed:reviewed})).data;setData(current);setDirty(false);await onSaved?.();return current;};
- const output=async format=>{setBusy(true);setError('');try{const current=await save();if(format==='PDF')printPartnerSummary(current);else{const response=await api.get(endpoint+'/export.xlsx',{responseType:'blob'}),url=URL.createObjectURL(response.data),a=document.createElement('a');a.href=url;a.download='Ringkasan-Packing-List-Mitra.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}catch(e){setError(e.response?.data?.message||e.message);}finally{setBusy(false);}};
+ const save=async()=>{if(data.saved&&!dirty)return data;if(gate.current||!alive.current)throw Error(t('Pengiriman hanya baca.'));const current=(await api.put(endpoint,{version:data.version,sourceHash:data.sourceHash,summary:{header:data.header,rows:data.rows},confirmed:reviewed})).data;setData(current);setDirty(false);await onSaved?.();return current;};
+ const output=async format=>{if(!alive.current||outputLock.current||gate.current&&(!data?.saved||dirty))return;outputLock.current=true;setBusy(true);setError('');try{const current=await save();if(format==='PDF')printPartnerSummary(current);else{const response=await api.get(endpoint+'/export.xlsx',{responseType:'blob'}),url=URL.createObjectURL(response.data),a=document.createElement('a');a.href=url;a.download='Ringkasan-Packing-List-Mitra.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}catch(e){setError(e.response?.data?.message||e.message);}finally{outputLock.current=false;if(alive.current)setBusy(false);}};
  if(data?.scope&&!packingImportBill({...bill,files:[{...file,scope:data.scope}]}).files.length)return <SourceReference bill={bill} file={{...file,scope:data.scope}} onClose={onClose}/>;
  const input=(label,value,onChange,props={})=><label className="block text-sm space-y-1">{t(label)}<input className="input-field" aria-label={t(label)} value={value??''} onChange={e=>onChange(e.target.value)} {...props}/></label>;
  return <DetailModal title={t('Ringkasan sumber B/L ini')} onClose={()=>!busy&&onClose()} actions={<><Button disabled={loading||busy||!valid||!reviewed||readonly&&(!data?.saved||dirty)} onClick={()=>output('PDF')}>{t('Cetak / Simpan PDF')}</Button><Button variant="secondary" disabled={loading||busy||!valid||!reviewed||readonly&&(!data?.saved||dirty)} onClick={()=>output('EXCEL')}>{t('Unduh Excel')}</Button></>}>
@@ -49,7 +52,7 @@ function BillPackingSummary({bill,file,onClose,onSaved}){
  <div className="space-y-2">{r.quantities.map((q,qi)=><div className="flex flex-wrap gap-2 items-end" key={qi}><div className="flex-1">{input('Jumlah (boleh kosong)',q.quantity,v=>row(index,{quantities:r.quantities.map((n,i)=>i===qi?{...n,quantity:v}:n)}),{type:'number',min:0,max:1000000,step:1})}</div><div className="flex-1">{input('Satuan',q.unit,v=>row(index,{quantities:r.quantities.map((n,i)=>i===qi?{...n,unit:v.toUpperCase()}:n)}),{maxLength:30})}</div><Button size="sm" variant="secondary" onClick={()=>row(index,{quantities:r.quantities.filter((_,i)=>i!==qi)})}>{t('Hapus satuan')}</Button></div>)}<Button size="sm" variant="secondary" onClick={()=>row(index,{quantities:[...r.quantities,{unit:'',quantity:null}]})}>{t('Tambah satuan')}</Button></div>
  {input('Catatan ringkasan',r.notes,v=>row(index,{notes:v}),{maxLength:1000})}</section>)}<Button variant="secondary" disabled={data.rows.length>=200} onClick={()=>change({rows:[...data.rows,{id:crypto.randomUUID(),containerNumber:'',sealNumber:'',recipients:[],quantities:[{unit:'KOLI',quantity:null}],notes:''}]})}>{t('Tambah baris ringkasan')}</Button></>:<>
  <dl className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3 text-sm">{headers.filter(([key])=>data.header[key]).map(([key,label])=><div key={key}><dt className="text-xs text-zinc-500">{t(label)}</dt><dd>{data.header[key]}</dd></div>)}</dl>
- <DataTable mobileCards pagination={false} rows={data.rows} empty="Belum ada baris ringkasan." columns={[{key:'containerNumber',label:'Kontainer / Segel',primary:true,render:r=><div>{r.containerNumber||'—'}<small className="block text-zinc-500">{r.sealNumber||'—'}</small></div>},{key:'recipients',label:'Penerima / Mark',render:r=><div className="space-y-1">{r.recipients.map((n,i)=><p key={i}>{n}</p>)}</div>},{key:'quantities',label:'Jumlah dan satuan',render:r=>quantityText(r.quantities)},{key:'notes',label:'Catatan ringkasan'}]}/><p className="text-sm font-medium">{t('Total per satuan')}: {quantityText(data.totals)}</p>
+ <DataTable mobileCards pagination={false} rows={data.rows} empty="Belum ada baris ringkasan." columns={[{key:'containerNumber',label:'Kontainer / Segel',primary:true,render:r=><div>{r.containerNumber||'—'}<small className="block text-zinc-500">{r.sealNumber||'—'}</small></div>},{key:'recipients',label:'Penerima / Mark',render:r=><div className="space-y-1">{r.recipients.map((n,i)=><p key={i}>{partnerRecipientName(n)}</p>)}</div>},{key:'quantities',label:'Jumlah dan satuan',render:r=>quantityText(r.quantities)},{key:'notes',label:'Catatan ringkasan'}]}/><p className="text-sm font-medium">{t('Total per satuan')}: {quantityText(data.totals)}</p>
  </>}
  </fieldset>
  <p className="text-xs text-zinc-500">{t('Isian kosong tetap belum diketahui; angka nol harus dinyatakan. Jumlah tidak digabung lintas satuan.')}</p>

@@ -31,25 +31,17 @@ test('new selections reject missing, inactive and malformed masters', async () =
   }
 });
 
-test('shared voyage expense validates and snapshots the selected operating master before writes', async t => {
-  const journeys=require('../src/services/journeys'),director=require('../src/services/director');
-  const row={id:'journey',number:'J1',version:3,sharedJobId:'shared',data:{},bills:[],files:[]},writes=[];
-  const master={id:'type-1',code:'FORKLIFT',name:'Forklift',defaultUnit:'DAY',isActive:true};
-  const tx={shippingJourney:{findUnique:async()=>row,update:async()=>{}},operatingCostType:{findUnique:async()=>master},jobCharge:{create:async({data})=>{writes.push(data);return {id:'charge',...data};}},activityLog:{create:async()=>{}}};
-  t.mock.method(director,'submit',async()=>({id:'approval'}));
-  const body={version:3,description:'Shared forklift',quantity:'2',unit:'DAY',unitPrice:'100',costSource:'INTERNAL',costCategory:'OTHER',operatingCostTypeId:master.id};
-  const saved=await journeys.createCost(tx,{id:'staff',role:'ADMIN'},row.id,body);
-  assert.deepEqual(saved.charge.tariffSnapshot.operatingCostType,{id:'type-1',code:'FORKLIFT',name:'Forklift',defaultUnit:'DAY'});
-  master.isActive=false;
-  await assert.rejects(journeys.createCost(tx,{id:'staff',role:'ADMIN'},row.id,body),e=>e.status===422);
-  assert.equal(writes.length,1);
+test('journey shared cost and payroll writes are retired at the service boundary', () => {
+  const journeys=require('../src/services/journeys');
+  assert.equal(journeys.createCost,undefined,'no payroll-context exception may create shared charges or submit director approvals');
+  assert.equal(typeof journeys.costs,'function','historical shared cost reads remain available');
 });
 
 test('B/L expense saves selected master in the immutable charge snapshot, not financial category', async t => {
   const workspace = require('../src/services/blWorkspace');
   const register = require('../src/services/blRegister');
   const sea = require('../src/services/seaBills');
-  const director = require('../src/services/director');
+
   const bill = {id:'bill',jobId:'job',version:3,files:[]};
   const master = {id:'type-1',code:'FORKLIFT',name:'Forklift',defaultUnit:'JAM',isActive:true};
   const writes = [];
@@ -60,7 +52,7 @@ test('B/L expense saves selected master in the immutable charge snapshot, not fi
   };
   t.mock.method(register,'get',async()=>bill);
   t.mock.method(sea,'getBill',async()=>bill);
-  t.mock.method(director,'submit',async()=>({id:'approval'}));
+
   const saved = await workspace.createCost(tx,{id:'staff'},bill.id,{
     version:3,description:'Agreed forklift work',quantity:'2',unit:'SHIFT',unitPrice:'150',
     operatingCostTypeId:master.id,operatingCostType:{name:'Forged'},

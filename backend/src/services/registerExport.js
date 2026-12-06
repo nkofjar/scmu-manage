@@ -18,7 +18,7 @@ const COLUMNS = [
   ['quantity20','Jumlah 20'], ['quantity21','Jumlah 21'], ['quantity40','Jumlah 40'], ['cargoDescription','Uraian barang'],
   ['notes','Catatan'], ['partyName','Vendor/JPT'], ['partyText','Pihak penanggung jawab'],
   ['reference1','Nomor internal'], ['reference2','Nomor invoice'], ['additionalDate1','Tanggal invoice'],
-  ['additionalDate2','Jatuh tempo'], ['registerAmount','Jumlah tagihan'], ['billingStatus','Status tagihan'], ['pph23Applicable','PPh 23 berlaku'], ['additionalNotes','Catatan tambahan'],
+  ['additionalDate2','Jatuh tempo'], ['registerAmount','Jumlah tagihan'], ['billingStatus','Status tagihan'], ['additionalNotes','Catatan tambahan'],
   ['shipperName','Pengirim'], ['consigneeName','Penerima'],
   ['billOfLadingAvailable','B/L tersedia'], ['packingListAvailable','Packing List tersedia'],
   ['createdAt','Tanggal dibuat (UTC)'], ['archived','Arsip'],
@@ -47,7 +47,9 @@ async function buildWorkbook(records, metadata = {}) {
     const row = sheet.addRow({});
     for (const column of COLUMNS) {
       const key = column.key;
-      let value = key==='registerAmount'&&Object.hasOwn(record,key)?record[key]:register[key] ?? record[key] ?? null;
+      let value = (key==='departureDate'||key==='arrivalDate')&&record.effectiveRegisterDates
+        ? record.effectiveRegisterDates[key]
+        : key==='registerAmount'&&Object.hasOwn(record,key)?record[key]:register[key] ?? record[key] ?? null;
       const cell = row.getCell(key);
       if (Object.hasOwn(flags, key)) {
         cell.value = flags[key];
@@ -77,7 +79,6 @@ async function buildWorkbook(records, metadata = {}) {
   notes.addRows([
     {topic:'Billing fields', details:'Vendor, invoice, due date and billing amount are copied from the physical register or source invoice and still require finance verification.'},
     {topic:'Packing list', details:'The requirement follows the B/L document policy: partner-supplied packing list or SCMU internal packing list.'},
-    {topic:'PPh 23', details:'The 2% deduction is calculated only when explicitly marked applicable; finance must verify its tax basis and supporting certificate.'},
     {topic:'Dates', details:'Dates use ISO yyyy-mm-dd display; date meanings remain unconfirmed unless recorded by the operator.'},
     {topic:'Export scope',details:String(metadata.scope || 'filtered')},
     {topic:'Filters',details:JSON.stringify(metadata.filters || {})},

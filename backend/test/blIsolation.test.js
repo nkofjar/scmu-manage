@@ -111,7 +111,8 @@ test('modern driver view includes explicit own and uniquely owned container work
 test('bill workspace excludes sibling and unattributed job costs',async()=>{
   const {tx}=fixture();
   const {Prisma}=require('@prisma/client');
-  const costs=[{id:'own',tariffSnapshot:{billId:'a'}},{id:'sibling',tariffSnapshot:{billId:'b'}},{id:'job',tariffSnapshot:null}].map(c=>({...c,estimatedAmount:new Prisma.Decimal(100)}));
+  tx.shippingJourney={findUnique:async()=>({id:'journey',bills:[],data:{}})};
+  const costs=[{id:'own',tariffSnapshot:{billId:'a'}},{id:'sibling',tariffSnapshot:{billId:'b'}},{id:'job',tariffSnapshot:null}].map(c=>({...c,kind:'COST',jobId:'job',status:'PROPOSED',estimatedAmount:new Prisma.Decimal(100)}));
   tx.jobCharge={findMany:async({where})=>costs.filter(c=>!where.tariffSnapshot||c.tariffSnapshot?.billId===where.tariffSnapshot.equals)};
   assert.deepEqual((await workspace.get(tx,'a')).costs.map(c=>c.id),['own']);
 });

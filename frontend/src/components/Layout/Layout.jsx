@@ -1,7 +1,7 @@
 import { Outlet } from 'react-router-dom';
 import { useEffect } from 'react';
 import Sidebar from './Sidebar';
-import { ApprovalToast } from '../jpt/DirectorApproval';
+
 import { NavigationScrollArea, PageNavigationProvider } from './PageNavigation';
 
 export default function Layout() {
@@ -14,7 +14,7 @@ export default function Layout() {
     <PageNavigationProvider><div className="flex h-dvh min-h-0 overflow-hidden bg-zinc-950">
       <Sidebar />
       <NavigationScrollArea>
-          <ApprovalToast />
+
           <Outlet />
       </NavigationScrollArea>
     </div></PageNavigationProvider>

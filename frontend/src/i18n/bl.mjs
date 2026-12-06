@@ -1,6 +1,21 @@
 import { useLanguage } from './LanguageContext';
 import { blScopeEnglish } from './blScope.mjs';
+import { operatingCostsEnglish } from './operatingCosts.mjs';
+import { driverWagesEnglish } from './driverWages.mjs';
+const deliveryPricesEnglish = {
+ 'Mengikuti jadwal pengiriman kapal':'Follows the vessel shipment schedule',
+ 'Tarif historis: kategori asal tetap dipertahankan. Mengubah jenis muatan atau satuan tidak mengubah kategori tarif maupun riwayat upah.':'Legacy tariff: the original category is preserved. Changing cargo type or unit does not change its tariff category or wage history.',
+ 'Pendapatan layanan perusahaan':'Company service revenue',
+ 'Tarif historis — kategori asal dipertahankan':'Legacy tariff — original category preserved',
+ 'Tarif pendapatan layanan perusahaan berdasarkan wilayah, jenis muatan, dan satuan tarif; bukan upah sopir atau biaya operasional.':'Company service revenue tariffs by region, cargo type and tariff unit; not driver wages or operating expenses.',
+ 'Tujuan pengantaran & harga':'Delivery destinations & prices',
+ 'Daftar tujuan pengantaran dan harga layanan pelanggan.':'Delivery destinations and customer service prices.',
+};
 export const blIndonesia = {
+ 'MISSING_SACK_QUANTITY':'Belum ada jumlah dengan jenis colli SAK pada serah terima.',
+ 'MISSING_REGION':'Wilayah tarif belum ditentukan.','MISSING_ACTUAL_WEIGHT':'Berat aktual total belum diisi.','MISSING_DATE':'Tanggal selesai belum diisi.','NO_MATCHING_TARIFF':'Belum ada tarif upah yang sesuai wilayah dan jenis perhitungan ini.','AMBIGUOUS_TARIFF':'Ada lebih dari satu tarif upah yang cocok; periksa master tarif.','MISSING_PRICE':'Harga upah belum ditentukan.','AMOUNT_OUT_OF_RANGE':'Hasil upah melebihi batas nominal.',
+ 'Service name':'Nama layanan','Generated automatically when saved':'Dibuat otomatis saat disimpan',
+ 'Jenis angkutan':'Jenis muatan', 'Jenis Angkutan':'Jenis Muatan',
  'B/L register':'Pengiriman','New B/L':'Tambah pengiriman','Container operations':'Operasional kontainer','JPT tariffs':'Tarif JPT',
  'One register, from vessel to empty return.':'Satu register, dari kapal hingga kembali kosong.',
  'Search B/L':'Cari B/L','Month':'Bulan','Vessel':'Kapal','Port':'Pelabuhan','Operational status':'Status operasional','Refresh':'Muat ulang','All statuses':'Semua status',
@@ -24,4 +39,4 @@ export const blIndonesia = {
  'This record changed. Reload before editing again. Your unsaved values are retained.':'Data telah berubah. Muat ulang sebelum mengedit lagi. Nilai yang belum disimpan tetap dipertahankan.',
  'Reload record':'Muat ulang data','Back to register':'Kembali ke pengiriman','No activity yet':'Belum ada aktivitas','Date':'Tanggal','Action':'Tindakan','User':'Pengguna','Details':'Rincian','Approved revenue':'Pendapatan disetujui','Approved cost':'Biaya disetujui','Unbilled':'Belum ditagih','Payable':'Utang','Status':'Status','Search tariffs':'Cari tarif','No container sizes are inferred.':'Ukuran kontainer tidak ditebak.'
 };
-export function useBL() { const language = useLanguage(); return { ...language, t:(key) => language.language === 'id' ? (blIndonesia[key] ?? language.t(key)) : (blScopeEnglish[key] ?? language.t(key)) }; }
+export function useBL() { const language = useLanguage(); return { ...language, t:(key) => language.language === 'id' ? (blIndonesia[key] ?? language.t(key)) : (['Jenis angkutan','Jenis Angkutan','Jenis muatan','Jenis Muatan'].includes(key) ? 'Cargo type' : driverWagesEnglish[key] ?? deliveryPricesEnglish[key] ?? operatingCostsEnglish[key] ?? blScopeEnglish[key] ?? language.t(key)) }; }

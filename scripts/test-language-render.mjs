@@ -13,23 +13,21 @@ const store = new Map();
 globalThis.localStorage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) };
 globalThis.window = { localStorage: globalThis.localStorage };
 
-const server = await createServer({ root: frontendRoot, server: { middlewareMode: true, hmr: false }, appType: 'custom' });
+const server = await createServer({ root: frontendRoot, envFile: false, server: { middlewareMode: true, hmr: false }, appType: 'custom' });
 try {
   const { LanguageProvider } = await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
   const { AuthProvider } = await server.ssrLoadModule('/src/context/AuthContext.jsx');
   const { StatusBadge } = await server.ssrLoadModule('/src/components/common/index.jsx');
   const checks = [
-    ['/src/pages/JPT/Quotations.jsx', ['Penawaran komersial', 'Penawaran baru'], ['Commercial quotations', 'New quotation']],
-    ['/src/pages/JPT/Jobs.jsx', ['Job order', 'Buat job order'], ['Job orders', 'Create job order']],
-    ['/src/pages/JPT/Finance.jsx', ['Keuangan job', 'Ekspor CSV'], ['Job finance', 'Export CSV']],
+    ['/src/pages/Shipments/Journeys.jsx', ['Pengiriman', 'Cari kapal, voyage, atau B/L', 'Tambah pengiriman', 'Periode', 'Arsip'], ['Shipments', 'Search vessel, voyage or B/L', 'Add shipment', 'Period', 'Archived']],
+    ['/src/pages/Fleet/FleetDrivers.jsx', ['Kendaraan &amp; Sopir', 'Tambah kendaraan', 'Nomor plat', 'Tampilkan nonaktif'], ['Vehicles &amp; Drivers', 'Add vehicle', 'Registration number', 'Show inactive']],
+    ['/src/pages/Masters/DeliveryRoutes.jsx', ['Rute pengantaran', 'Tambah rute', 'Semua', 'Nonaktif'], ['Delivery route', 'Tambah rute', 'All', 'Inactive', 'Actions']],
+    ['/src/pages/Masters/OperatingCosts.jsx', ['Jenis biaya operasional', 'Tambah jenis biaya operasional'], ['Operating cost type', 'Add operating cost type']],
+    ['/src/pages/BL/JPTTariffs.jsx', ['Rute pengiriman', 'Tambah rute pengiriman', 'Jenis muatan', 'Satuan tarif'], ['Shipping routes', 'Add shipping route', 'Cargo type', 'Tariff unit']],
     ['/src/pages/Login.jsx', ['Masuk', 'Alamat email', 'Akun demo'], ['Sign in', 'Email address', 'Demo credentials']],
-    ['/src/components/Layout/Sidebar.jsx', ['Dasbor', 'Pengiriman', 'Armada', 'Keluar'], ['Dashboard', 'Shipments', 'Fleet', 'Logout']],
+    ['/src/components/Layout/Sidebar.jsx', ['Dasbor', 'Pengiriman', 'Kendaraan &amp; Sopir', 'Keluar'], ['Dashboard', 'Shipments', 'Vehicles &amp; Drivers', 'Logout']],
     ['/src/pages/Settings/SettingsPage.jsx', ['Bahasa tampilan', 'Kata Sandi Baru', 'Pengaturan'], ['Display language', 'New Password', 'Settings']],
-    ['/src/pages/RFQ/CreateRFQ.jsx', ['Buat RFQ', 'Tanggal Muat'], ['Create RFQ', 'Loading Date']],
-    ['/src/pages/Shipments/CreateShipment.jsx', ['Buat Pengiriman', 'Jenis Barang'], ['Create Shipment', 'Goods Type']],
-    ['/src/pages/Fleet/FleetList.jsx', ['Manajemen Armada', 'Tambah Kendaraan'], ['Fleet Management', 'Add Vehicle']],
     ['/src/pages/Users/UserManagement.jsx', ['Manajemen Pengguna', 'Tambah Pengguna'], ['User Management', 'Add User']],
-    ['/src/pages/Reports/ReportsPage.jsx', ['Laporan Invoice', 'Laporan Pengiriman', 'Buat Laporan'], ['Invoice Report', 'Shipment Report', 'Generate Report']],
   ];
   store.set('scmu_user', JSON.stringify({ name: 'SCMU Demo', role: 'SUPER_ADMIN', email: 'admin@scmu.local' }));
   const render = (node, language) => renderToStaticMarkup(React.createElement(LanguageProvider, { initialLanguage: language },
@@ -39,9 +37,13 @@ try {
     for (const [language, texts] of [['id', idTexts], ['en', enTexts]]) {
       const html = render(React.createElement(Component), language);
       for (const text of texts) assert.ok(html.includes(text), `${module} [${language}] is missing ${text}`);
-      if (module.includes('Login') || module.includes('Sidebar') || module.includes('Settings')) {
+      if (module.includes('Login') || module.includes('Settings')) {
         const options = html.match(/<option\b[^>]*>/g) || [];
         assert.ok(options.some(option => option.includes(`value="${language}"`) && option.includes('selected=""')), `Selector should show ${language}`);
+      }
+      if (module.includes('Sidebar')) {
+        assert.ok(html.includes('data-language-toggle="true"'), 'Sidebar language control is a compact globe button');
+        assert.ok(!html.includes('<select'), 'Language is no longer a sidebar menu-like select');
       }
     }
   }
@@ -63,7 +65,7 @@ try {
   assert.ok(render(React.createElement(Login)).includes('Akun demo'), 'Stored Indonesian preference should survive a new render');
   assert.ok(render(React.createElement(StatusBadge, { status: 'IN_TRANSIT' }), 'id').includes('Dalam perjalanan'));
   assert.ok(render(React.createElement(StatusBadge, { status: 'IN_TRANSIT' }), 'en').includes('In transit'));
-  console.log('PASS: Indonesian/English rendering across login, navigation, settings, forms, fleet, users, reports, selectors, status labels, and stored language preference.');
+  console.log('PASS: Indonesian/English mounted shipments, fleet/drivers, delivery routes, operating costs, shipping routes, login, navigation, settings, users, selectors, status labels, and stored language preference.');
 } finally {
   await server.close();
   delete globalThis.localStorage;

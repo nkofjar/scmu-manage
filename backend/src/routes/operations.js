@@ -26,6 +26,5 @@ router.get('/packing-lists', route(async (req,res) => {
   res.json({...meta,data});
 }));
 
-router.get('/billing', route(async(req,res)=>res.json(await require('../services/jpt').transaction(tx=>require('../services/billingOverview').list(tx,req.query)))));
 
 module.exports=router;

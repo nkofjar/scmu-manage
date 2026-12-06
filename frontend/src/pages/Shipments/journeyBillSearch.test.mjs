@@ -12,3 +12,7 @@ test('partial canonical container search covers all bills including later pages 
  assert.equal(model.searchJourneyBills(bills,'nomatch').length,0);
  assert.equal(bills[21].matchedContainers,undefined);
 });
+test('raw trash lifecycle never appears in the visible B/L list while archives remain readable',()=>{
+ const bills=[{id:'active'},{id:'archived',archivedAt:'2026-11-01'},{id:'projected-trash',deleted:true},{id:'raw-trash',registerData:{trash:{deletedAt:'2026-11-01'}}},{id:'top-trash',trash:{deletedAt:'2026-11-01'}}];
+ assert.deepEqual(model.searchJourneyBills(bills).map(row=>row.id),['active','archived']);
+});

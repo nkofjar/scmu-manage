@@ -83,6 +83,22 @@ test('shared partner import rejects foreign containers and requires reviewed gro
   const result=await importer.apply(tx,{id:'admin'},'a',body);assert.equal(result.operational.packing.scopeConfirmed,true);assert.equal(result.operational.packing.groups.length,1);
  }finally{jobFiles.filePath=original;await fs.unlink(target);}
 });
+test('partner import preserves exact historical BL deadlines and absence under journey authority',async()=>{
+ const fs=require('node:fs/promises'),path=require('node:path'),jobFiles=require('../src/services/jobFiles');
+ const filename='deadline-import-'+require('node:crypto').randomUUID()+'.xlsx',target=path.join(process.env.TMPDIR,filename),original=jobFiles.filePath;
+ await fs.writeFile(target,await sample());jobFiles.filePath=()=>target;
+ try{for(const legacy of [undefined,{etaDate:'2020-01-02',storageUntil:'2020-01-03',customEvidence:'retain exactly'}]){
+  const operational=legacy===undefined?{}:{deadlines:legacy};
+  const record={id:'a',jobId:'j',journeyId:'voyage',journey:{id:'voyage',arrivalDate:new Date('2026-11-01'),data:{deadlines:{storageUntil:'2026-11-04'}}},version:1,contentVersion:1,billNumber:'BL-A',containers:[{number:'SPNU2942265'}],files:[{id:'source',filename,category:'PACKING_LIST',mimeType:importer.MIME}],allocations:[],registerData:{operational},shipment:{mode:'SEA',status:'PENDING'}};
+  let written;const tx={seaBill:{findUnique:async()=>record,findFirst:async()=>record,update:async args=>{written=args.data.registerData;}},seaBillFile:{findMany:async()=>[]},jobOrder:{findUnique:async()=>({status:'IN_PROGRESS'})},activityLog:{create:async()=>{}}};
+  const preview=await importer.preview(tx,'a','source');
+  await importer.apply(tx,{id:'admin'},'a',{fileId:'source',version:1,confirmed:true,hash:preview.hash,groupIds:[preview.groups[0].id],volumeUnit:'UNCONFIRMED'});
+  assert.equal(Object.hasOwn(written.operational,'deadlines'),legacy!==undefined);
+  assert.deepEqual(written.operational.deadlines,legacy);
+  assert.equal(written.operational.deadlineScope,undefined);assert.equal(written.operational.legacyDeadlines,undefined);
+  assert.equal(written.operational.packing.groups.length,1);
+ }}finally{jobFiles.filePath=original;await fs.unlink(target);}
+});
 test('normalization preserves unknown dimensions, zero values and partial-date provenance', async () => {
   const parsed = await importer.parseWorkbook(await sample());
   const bill = { containers: parsed.containers, files: [{ id: 'source', category: 'PACKING_LIST' }] };

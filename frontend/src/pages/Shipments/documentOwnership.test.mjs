@@ -16,6 +16,21 @@ test('each document has one owning workflow and legacy supporting categories sta
  assert(!isReceiptReference({category:'POD'},'PACKING'));
 });
 
+test('new uploads omit retired tax categories while historical files retain ownership, visibility and identity',()=>{
+ const expected=['SUPPORTING','RECEIVING_REPORT','PAYMENT_PROOF','DELIVERY_ORDER','INVOICE','MANIFEST','WAYBILL','RELEASE'];
+ for(const owner of ['SUPPORTING','FINANCE',undefined])assert.deepEqual(documentOptions(owner).map(([category])=>category),expected);
+ for(const owner of ['BL','PACKING','DRIVER'])assert(!documentOptions(owner).some(([category])=>['TAX_INVOICE','PPH23_CERTIFICATE'].includes(category)));
+ const files=[{id:'old-tax',category:'TAX_INVOICE',filename:'invoice.pdf',downloadUrl:'/files/old-tax'},{id:'old-certificate',category:'PPH23_CERTIFICATE',filename:'certificate.pdf',downloadUrl:'/files/old-certificate'}];
+ const before=structuredClone(files);
+ assert.deepEqual(files.filter(file=>documentVisible(file,'SUPPORTING')),files);
+ for(const file of files){
+  assert.equal(documentOwner(file.category),'SUPPORTING');
+  assert.equal(documentVisible(file,'BL'),false);
+  assert.equal(availableEvidence([file],'payment',[file.id])[0].evidenceId,file.id);
+ }
+ assert.deepEqual(files,before,'historical IDs, categories, download URLs and order must be unchanged');
+});
+
 test('receipt selection uses a receipt alias once while retaining the primary supporting owner',()=>{
  for(const category of ['POD','DELIVERY_RECEIPT']){
   const file={id:'support',category:'SUPPORTING',evidenceId:'support',evidenceIds:['support','receipt','receipt-2'],evidenceAliases:[{id:'support',category:'SUPPORTING'},{id:'receipt',category},{id:'receipt-2',category:'DELIVERY_RECEIPT'}]};

@@ -6,7 +6,7 @@ test('SPIL spatial parser separates parties and adjacent fields, preserves zeroe
  page.text=page.rows.map(r=>r.items.map(i=>i.text).join(' ')).join('\n');const result=parse({pages:[page]});
  assert.equal(result.fields.billNumber,'00012345X');assert.equal(result.fields.shipperName,'PERUSAHAAN A, PT');assert.equal(result.fields.consigneeName,'SCMU');assert.equal(result.fields.notifyPartyName,undefined);
  assert.equal(result.fields.portOfDischarge,'MERAUKE');assert.equal(result.fields.portOfLoading,'SURABAYA');assert.equal(result.fields.vesselName,'KM. UJI');assert.equal(result.fields.voyageNumber,'04/2026');
- assert.deepEqual(result.fields.containers,[{number:'SPNU1234567',seal:'00124567',size:'40'}]);assert.equal(result.fields.grossWeightKg,'21400.000');assert.equal(result.fields.packages,undefined);assert.equal(result.fields.arrivalDate,undefined);assert.equal(result.fields.onBoardDate,'2026-04-05T00:00:00.000Z');
+ assert.deepEqual(result.fields.containers,[{number:'SPNU1234567',seal:'00124567',size:'40',sourceWeight:'21400',sourceWeightUnit:'KG',sourceWeightBasis:'GROSS'}]);assert.equal(result.fields.grossWeightKg,'21400.000');assert.equal(result.fields.packages,undefined);assert.equal(result.fields.arrivalDate,undefined);assert.equal(result.fields.onBoardDate,'2026-04-05T00:00:00.000Z');
 });
 test('OCR is review-required, rejects partial dates and does not truncate malformed container digits',()=>{
  const result=parse({pages:[{number:1,method:'LOCAL_OCR',rows:[],text:'No. B/L: 00001X\nVessel: KM UJI\nSPNU12345678 / 555555\nSPNU 123 456 7 / 0000001 20 DC'}]});

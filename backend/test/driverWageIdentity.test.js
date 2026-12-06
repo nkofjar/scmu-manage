@@ -1,35 +1,37 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const {fixture}=require('./billDriverOperations.test');
+function fixture(){
+ const a={id:'a',jobId:'job',journeyId:'j',billNumber:'BL-A',version:1,containers:[{number:'C1',size:'20'},{number:'SHARED',size:'20'}],registerData:{},files:[{id:'own',filename:'own.pdf',originalName:'Own receipt',category:'POD'}],allocations:[]};
+ const b={...structuredClone(a),id:'b',billNumber:'BL-B',containers:[{number:'C2',size:'20'},{number:'SHARED',size:'20'}],files:[{id:'foreign',filename:'foreign.pdf',originalName:'Foreign receipt',category:'POD'}]};
+ const work={id:'work-a',billId:'a',containerNumber:'C1',containerKey:'C1',size:'20',status:'DRAFT',driverName:'Driver',vehicleNumber:'PA123',origin:'Port',destination:'Warehouse',rateType:'RB',receivedDate:'2026-01-02',receiptReference:'REC1',items:[{owner:'Owner',collyCount:1,collyType:'BOX',goodsType:'Goods'}],evidenceFileIds:['own']};
+ const parent={id:'j',number:'J1',version:1,data:{driverOperations:{works:[work,{...work,id:'work-b',billId:'b',containerNumber:'C2',containerKey:'C2',evidenceFileIds:['foreign']},{...work,id:'unmapped',billId:null,containerNumber:'SHARED',containerKey:'SHARED',evidenceFileIds:[]}],budgets:[{containerKey:'C1',number:'C1',size:'20',rb:2,rk:1}],recaps:[{id:'secret-payroll',amount:'999'}]}},bills:[a,b],files:[]};
+ const writes=[],tx={jobOrder:{findUnique:async()=>({id:'job',status:'ACTIVE'})},jobCharge:{findUnique:async()=>null,findMany:async()=>[]},directorApproval:{findMany:async()=>[]},jptTariff:{findMany:async()=>[]},seaBill:{findUnique:async({where})=>[a,b].find(bill=>bill.id===where.id),update:async({where,data})=>{writes.push(data);const bill=[a,b].find(b=>b.id===where.id);bill.version+=data.version?.increment||0;return bill;}},shippingJourney:{findUnique:async()=>parent,update:async({data})=>{writes.push(data);if(data.data)parent.data=structuredClone(data.data);parent.version+=data.version?.increment||0;return parent;}},activityLog:{create:async({data})=>data}};
+ return {a,b,parent,work,tx,writes};
+}
 const operations=require('../src/services/driverOperations');
-const {masters}=require('./driverIdentityDispatch.test');
-test('manual bonrate can submit and verify but requires mapped INTERNAL identity before wage recap',async()=>{
- const f=fixture(),user={id:'staff',role:'ADMIN'},input={...f.work,driverId:null,vehicleId:null,identityPolicy:null,receiptReference:'NEW-RECEIPT',deliveries:[{id:'actual',billId:'a',containerNumber:'C1',recipient:'Owner',destination:'Warehouse',items:f.work.items,receivedDate:f.work.receivedDate,evidenceFileIds:['own']}]};
- const manual=await operations.saveWork(f.tx,user,'j',null,{version:1,work:input});await operations.transition(f.tx,user,'j',manual.id,{version:2,status:'SUBMITTED'});await operations.transition(f.tx,user,'j',manual.id,{version:3,status:'VERIFIED',proofChecked:true});await assert.rejects(operations.wageEstimate(f.tx,'j',{version:4,periodFrom:'2026-01-01',periodTo:'2026-01-31',workIds:[manual.id]}),e=>e.status===409&&/petakan/i.test(e.message));
- const models=masters();Object.assign(f.tx,{driver:models.driver,vehicle:models.vehicle,company:models.company});
- const saved=await operations.saveWork(f.tx,user,'j',null,{version:4,work:{...input,driverId:'d',vehicleId:'v'}});
- const submitted=await operations.transition(f.tx,user,'j',saved.id,{version:5,status:'SUBMITTED'});assert.equal(submitted.status,'SUBMITTED');
- const verified=await operations.transition(f.tx,user,'j',saved.id,{version:6,status:'VERIFIED',proofChecked:true});assert.equal(verified.status,'VERIFIED');assert.equal(verified.driverId,'d');
+const {INTERNAL_COMPANY_ID}=require('../src/services/access');
+const d={id:'d',name:'Same Name',isActive:true,companyId:INTERNAL_COMPANY_ID,employmentType:'INTERNAL',licenseClass:'BII',licenseExpiry:'2028-01-01',company:{id:INTERNAL_COMPANY_ID,name:'SCMU',isActive:true,isInternal:true}};
+const v={id:'v',registrationNo:'PA123',isActive:true,companyId:INTERNAL_COMPANY_ID,ownershipType:'OWN',company:d.company};
+function masters(){return {company:{findUnique:async({where})=>where.id===INTERNAL_COMPANY_ID?d.company:null},driver:{findUnique:async({where})=>where.id==='d'?d:null,findMany:async()=>[d,{...d,id:'d2'}]},vehicle:{findUnique:async({where})=>where.id==='v'?v:null,findMany:async()=>[v]},shippingJourney:{findMany:async()=>[{data:{driverOperations:{works:[{id:'old',driverName:'Same Name',vehicleNumber:'PA123'}]}}}]},seaBill:{findMany:async()=>[]}};}
+test('operational expense saves and reloads manual and master identities without payroll APIs',async()=>{
+ const scoped=require('../src/services/billDriverOperations');
+ for(const scope of ['journey','bill'])for(const mapped of [false,true]){
+  const f=fixture(),user={id:'staff',role:'ADMIN'},models=masters();Object.assign(f.tx,{driver:models.driver,vehicle:models.vehicle,company:models.company});
+  const work={...f.work,driverId:mapped?'d':null,vehicleId:mapped?'v':null,identityPolicy:null,deliveries:[{id:'actual',billId:'a',containerNumber:'C1',recipient:'Owner',destination:'Warehouse',items:f.work.items,receivedDate:f.work.receivedDate,evidenceFileIds:['own']}]};
+  const saved=await(scope==='bill'?scoped.saveWork(f.tx,user,'a',null,{version:1,work}):operations.saveWork(f.tx,user,'j',null,{version:1,work}));
+  assert.equal(saved.economicPurpose,'OPERATIONAL_EXPENSE');assert.equal(saved.status,'DRAFT');assert.equal(saved.driverId,mapped?'d':null);assert.equal(saved.wageSnapshot,undefined);
+  const reload=(await(scope==='bill'?scoped.list(f.tx,'a'):operations.list(f.tx,'j'))).works.find(w=>w.id===saved.id);assert.equal(reload.driverId,saved.driverId);assert.deepEqual(reload.expenseSnapshot,saved.expenseSnapshot);assert.equal(reload.economicPurpose,'OPERATIONAL_EXPENSE');
+ }
 });
-test('TONASE automatic wage is blocked before tariff lookup until explicit tonnage semantics exist',async()=>{
- const f=fixture();Object.assign(f.work,{status:'VERIFIED',rateType:'TONASE',driverId:'d',driverEmploymentType:'INTERNAL'});let reads=0;f.tx.jptTariff={findMany:async()=>{reads++;return [{id:'tonnage',rateType:'TONASE',enabled:true,unit:'RIT',unitPrice:'150000'}];}};const body={version:1,periodFrom:'2026-01-01',periodTo:'2026-01-31',workIds:['work-a']};for(const action of [()=>operations.wageEstimate(f.tx,'j',body),()=>operations.createWage(f.tx,{id:'staff',role:'ADMIN'},'j',{...body,confirmed:true})])await assert.rejects(action(),e=>e.status===409&&/tonase.*(berat|tonnage)/i.test(e.message));assert.equal(reads,0);assert.equal(f.writes.length,0);
+test('historical driver wage snapshots survive unrelated save and reload; payroll locks remain immutable',async()=>{
+ const f=fixture(),user={id:'staff',role:'ADMIN'};Object.assign(f.work,{driverId:'d1',driverEmploymentType:'INTERNAL',wageSnapshot:{pricingStatus:'PRICED',amount:'150000.00',driverId:'d1'}});
+ f.work.wageSnapshot.pricingBasis=require('../src/services/bonratePricing').basis(operations.normalizeWork(f.work,f.parent,f.work));const before=structuredClone(f.work.wageSnapshot),saved=await operations.saveWork(f.tx,user,'j','work-a',{version:1,work:{...f.work,notes:'Unrelated edit'}});assert.deepEqual(saved.wageSnapshot,before);assert.equal(saved.driverId,'d1');assert.deepEqual((await operations.list(f.tx,'j')).works.find(w=>w.id==='work-a').wageSnapshot,before);
+ const stored=f.parent.data.driverOperations.works.find(w=>w.id==='work-a');stored.payrollId='historic-payroll';stored.status='VERIFIED';const parent=structuredClone(f.parent),writes=f.writes.length;
+ await assert.rejects(operations.transition(f.tx,user,'j','work-a',{version:2,status:'CANCELLED',reason:'No double pay'}),e=>e.status===409);await assert.rejects(operations.saveWork(f.tx,user,'j','work-a',{version:2,work:{...stored,notes:'Forbidden'}}),e=>e.status===409);assert.deepEqual(f.parent,parent);assert.equal(f.writes.length,writes);
 });
-test('verified internal work creates one wage charge and payroll-locked work is never charged twice',async t=>{
- const f=fixture(),user={id:'staff',role:'ADMIN'};Object.assign(f.work,{status:'VERIFIED',driverId:'d',driverEmploymentType:'INTERNAL'});
- f.tx.jptTariff={findMany:async()=>[{id:'tariff',code:'RB20',version:1,enabled:true,confirmationRequired:false,rateType:'RB',size:'20',unit:'RIT',unitPrice:'150000.00'}]};
- const jobs=require('../src/services/journeys');let costs=0;t.mock.method(jobs,'createCost',async()=>{costs++;f.parent.version++;return {charge:{id:'one-charge'},approval:{id:'one-approval'}};});
- const body={version:1,periodFrom:'2026-01-01',periodTo:'2026-01-31',workIds:['work-a']},estimate=await operations.wageEstimate(f.tx,'j',body);assert.equal(estimate.amount,'150000.00');assert.equal(estimate.lines[0].quantity,1);
- const saved=await operations.createWage(f.tx,user,'j',{...body,confirmed:true,fingerprint:estimate.fingerprint});assert.equal(saved.chargeId,'one-charge');assert.equal(costs,1);assert.equal(f.parent.data.driverOperations.works[0].payrollId,saved.id);
- for(const version of [1,f.parent.version])await assert.rejects(operations.createWage(f.tx,user,'j',{...body,version,confirmed:true,fingerprint:estimate.fingerprint}),e=>e.status===409);assert.equal(costs,1);
- await assert.rejects(operations.transition(f.tx,user,'j','work-a',{version:f.parent.version,status:'CANCELLED',reason:'No double pay'}),e=>e.status===409);
-});
-test('wages never merge different explicit driver IDs even when normalized names collide',async()=>{
- const f=fixture();Object.assign(f.work,{status:'VERIFIED',driverId:'d1',driverEmploymentType:'INTERNAL',driverName:'Same Name'});
- f.parent.data.driverOperations.works.push({...f.work,id:'other-id',driverId:'d2',driverName:' same   name '});
- await assert.rejects(operations.wageEstimate(f.tx,'j',{version:1,periodFrom:'2026-01-01',periodTo:'2026-01-31',workIds:['work-a','other-id']}),e=>e.status===422&&/satu sopir/.test(e.message));assert.equal(f.writes.length,0);
-});
-test('internal wage flow rejects vendor and unmapped works before rates or costs',async()=>{
- for(const employmentType of ['VENDOR',null]){
-  const f=fixture();Object.assign(f.work,{status:'VERIFIED',driverId:employmentType?'vendor':null,driverEmploymentType:employmentType});
-  await assert.rejects(operations.wageEstimate(f.tx,'j',{version:1,periodFrom:'2026-01-01',periodTo:'2026-01-31',workIds:['work-a']}),e=>e.status===409&&/vendor|petakan/i.test(e.message));assert.equal(f.writes.length,0);
+test('retired payroll APIs are absent for tonnage, colliding driver names, vendor and unmapped history',()=>{
+ for(const employment of ['INTERNAL','VENDOR',null])for(const rateType of ['RB','TONASE']){
+  const f=fixture();Object.assign(f.work,{status:'VERIFIED',rateType,driverId:employment?'d1':null,driverEmploymentType:employment,driverName:'Same Name'});f.parent.data.driverOperations.works.push({...f.work,id:'other',driverId:'d2',driverName:' same   name '});const before=structuredClone(f.parent);
+  for(const name of ['wageEstimate','wageSelection','createWage','paymentRequest','recordWagePayment'])assert.equal(Object.hasOwn(operations,name),false,name);
+  assert.deepEqual(f.parent,before);assert.equal(f.writes.length,0);
  }
 });

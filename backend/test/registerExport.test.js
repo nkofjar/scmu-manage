@@ -2,7 +2,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const ExcelJS=require('exceljs');
 const path=require('node:path');
-const manual=['billNumber','vesselName','voyageNumber','carrierName','portOfLoading','portOfDischarge','departureDate','arrivalDate','dateMeaning','quantity20','quantity21','quantity40','cargoDescription','notes','partyName','partyText','reference1','reference2','additionalDate1','additionalDate2','registerAmount','billingStatus','pph23Applicable','additionalNotes','shipperName','consigneeName','billOfLadingAvailable','packingListAvailable','createdAt','archived'];
+const manual=['billNumber','vesselName','voyageNumber','carrierName','portOfLoading','portOfDischarge','departureDate','arrivalDate','dateMeaning','quantity20','quantity21','quantity40','cargoDescription','notes','partyName','partyText','reference1','reference2','additionalDate1','additionalDate2','registerAmount','billingStatus','additionalNotes','shipperName','consigneeName','billOfLadingAvailable','packingListAvailable','createdAt','archived'];
 function feature() {
   const filename=path.resolve(__dirname,'../src/services/registerExport.js');
   assert.equal(require('node:fs').existsSync(filename),true,'genuine XLSX service must exist');
@@ -84,7 +84,45 @@ test('real workbook roundtrips all manual columns in order with text identifiers
   assert.equal(cell('registerAmount').value,1234567890.12);assert.match(cell('registerAmount').numFmt,/Rp/);
   assert.equal(cell('departureDate').value.toISOString(),'2026-10-01T00:00:00.000Z');assert.equal(cell('departureDate').numFmt,'yyyy-mm-dd');
   const assumptions=book.getWorksheet('Assumptions').getSheetValues().flat(2).join(' ');
-  assert.match(assumptions,/unconfirmed/i);assert.match(assumptions,/packing.*policy/i);assert.match(assumptions,/PPh 23/i);
+  assert.match(assumptions,/unconfirmed/i);assert.match(assumptions,/packing.*policy/i);assert.doesNotMatch(assumptions,/PPh|2%|tax basis|deduction/i);
+});
+
+test('fresh export omits retired tax fields and guidance without deriving amounts or mutating historical data',async()=>{
+ const service=feature();const row=record();row.registerAmount='100.00';
+ Object.assign(row.register,{pph23Applicable:true,pph23Amount:'19.99',netAmount:'80.01',taxInvoiceNumber:'TAX-OLD'});
+ row.files=[{id:'old-tax',category:'TAX_INVOICE',filename:'old-tax.pdf'},{id:'old-certificate',category:'PPH23_CERTIFICATE',filename:'old-certificate.pdf'}];
+ const before=structuredClone(row),book=await load(await service.buildWorkbook([row]));
+ assert.deepEqual(row,before,'export must leave historical tax values and files untouched');
+ assert.deepEqual(service.COLUMNS.map(column=>column.key),[...manual,'supportingAvailable','id']);
+ const sheet=book.getWorksheet('Register');
+ const amount=sheet.getRow(2).getCell(service.COLUMNS.findIndex(column=>column.key==='registerAmount')+1);
+ assert.equal(amount.value,100,'copy the canonical amount without tax adjustments');
+ for(const worksheet of book.worksheets)worksheet.eachRow(current=>current.eachCell(cell=>assert.notEqual(cell.type,ExcelJS.ValueType.Formula)));
+ const assumptions=book.getWorksheet('Assumptions').getSheetValues().flat(2).join(' ');
+ assert.doesNotMatch(assumptions,/PPh|2%|tax basis|deduction/i);
+});
+
+test('collected VESSEL workbook uses separate effective dates and preserves parent blanks without rewriting raw evidence',async()=>{
+ const register=require('../src/services/blRegister'),service=feature();
+ const raw=record('linked');raw.registerData={register:{...raw.register,dateMeaning:'VESSEL'}};delete raw.register;
+ raw.journeyId='journey';raw.journey={id:'journey',departureDate:'2026-11-01',arrivalDate:'2026-11-02',data:{deadlines:{etaDate:'2020-01-01'}}};
+ const original=structuredClone(raw.registerData);
+ const tx={seaBill:{findMany:async options=>{assert.equal(options.include.journey.select.arrivalDate,true);return [raw];}}};
+ for(const blank of [false,true]){
+  if(blank){raw.journey.departureDate=null;raw.journey.arrivalDate=null;}
+  const collected=await register.collectAll(tx),book=await load(await service.buildWorkbook(collected));
+  const sheet=book.getWorksheet('Register');
+  for(const [key,date]of [['departureDate','2026-11-01T00:00:00.000Z'],['arrivalDate','2026-11-02T00:00:00.000Z']]){
+   const value=sheet.getRow(2).getCell(service.COLUMNS.findIndex(column=>column.key===key)+1).value;
+   assert.equal(value?.toISOString()??null,blank?null:date);
+  }
+  assert.equal(collected[0].register.arrivalDate,'2026-10-02T00:00:00.000Z');assert.deepEqual(raw.registerData,original);
+ }
+ for(const meaning of ['DOCUMENT','CONTAINER','UNCONFIRMED']){
+  raw.registerData.register.dateMeaning=meaning;
+  const book=await load(await service.buildWorkbook(await register.collectAll(tx)));
+  assert.equal(book.getWorksheet('Register').getRow(2).getCell(service.COLUMNS.findIndex(column=>column.key==='arrivalDate')+1).value.toISOString(),'2026-10-02T00:00:00.000Z');
+ }
 });
 
 test('empty book quantities remain empty even with numbered containers and canonical amount wins over legacy JSON',async()=>{

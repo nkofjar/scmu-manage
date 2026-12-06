@@ -81,31 +81,6 @@ function cargo(body) {
     plannedPickup, expectedDelivery,
   };
 }
-function quotationItems(items) {
-  fail(Array.isArray(items) && items.length > 0 && items.length <= 50, 'Add between 1 and 50 quotation items');
-  const result = items.map(item => ({ description: text(item.description, 'Description', 300),
-    quantity: decimal(item.quantity, 'Quantity', 4, true), unit: text(item.unit || 'JOB', 'Unit', 30),
-    sellRate: decimal(item.sellRate, 'Sell rate'), buyRate: decimal(item.buyRate ?? 0, 'Buy rate') }));
-  fail(result.every(item => item.quantity.lte(1000000)), 'Quotation quantity exceeds limit');
-  fail(sum(result, item => item.quantity.mul(item.sellRate)).lte('999999999999') && sum(result, item => item.quantity.mul(item.buyRate)).lte('999999999999'), 'Quotation total exceeds limit');
-  return result;
-}
-function quotationTotals(quotation) {
-  const revenue = sum(quotation.items, item => item.quantity.mul(item.sellRate).toDecimalPlaces(2));
-  const cost = sum(quotation.items, item => item.quantity.mul(item.buyRate).toDecimalPlaces(2));
-  return { revenue: revenue.toFixed(2), estimatedCost: cost.toFixed(2), estimatedProfit: revenue.minus(cost).toFixed(2), marginPercent: revenue.gt(0) ? revenue.minus(cost).div(revenue).mul(100).toFixed(2) : '0.00' };
-}
-
-const jobInclude = {
-  customer: true, quotation: { include: { items: true } },
-  shipments: { orderBy: { sequence: 'asc' }, include: { carrier: { select: { id: true, name: true } }, vehicle: true, driver: true, trackingEvents: { orderBy: { recordedAt: 'desc' } }, pods: true } },
-  charges: { orderBy: { createdAt: 'asc' }, include: { vendor: { select: { id: true, name: true } }, invoiceItem: true, payments: true } },
-  documents: { orderBy: { createdAt: 'asc' }, include: { packingList: { select: { id: true, direction: true, status: true, recordNumber: true } } } }, invoices: { include: { items: true, payments: true }, orderBy: { createdAt: 'desc' } },
-  packingLists: { select: { id: true, status: true, direction: true, recordNumber: true } },
-  packingHeader: { select: { id: true, status: true, headerNumber: true } },
-  seaBills: { include: { shipment: { select: { mode:true,carrierId:true,originCity:true,destCity:true,vesselFlight:true,containerNumber:true,sealNumber:true } }, allocations: { include: { packingList: { select: { id:true, recordNumber:true, externalNumber:true, senderName:true, recipientName:true, packages:true, grossWeightKg:true, volumeCbm:true } } } } } },
-  payments: { orderBy: { paidAt: 'desc' } }, operations: { orderBy: { eventDate: 'desc' } },
-};
 function invoiceBalance(invoice) {
   if (invoice.status === 'PAID' && !invoice.jobId && !invoice.payments?.length) return money(0);
   return money(invoice.totalAmount).minus(sum(invoice.payments || [], payment => payment.amount));
@@ -131,66 +106,5 @@ function financials(job) {
     unbilled: sum(active.filter(charge => charge.kind === 'REVENUE' && charge.status === 'APPROVED' && (!charge.invoiceItem || draftInvoiceIds.has(charge.invoiceItem.invoiceId))), charge => charge.actualAmount ?? charge.estimatedAmount),
   }).map(([key, value]) => [key, value.toFixed(2)]));
 }
-function alerts(job, now = new Date()) {
-  if (['CLOSED', 'CANCELLED'].includes(job.status)) return [];
-  const list = [];
-  for (const shipment of job.shipments || []) {
-    if (shipment.expectedDelivery && shipment.expectedDelivery < now && ![...FINAL_SHIPMENTS, 'CANCELLED'].includes(shipment.status)) list.push({ type: 'LATE_SHIPMENT', reference: shipment.shipmentNumber });
-    if (shipment.freeUntil && shipment.freeUntil < now && !shipment.emptyReturnedAt) list.push({ type: 'CONTAINER_OVERDUE', reference: shipment.containerNumber || shipment.shipmentNumber });
-  }
-  for (const document of job.documents || []) {
-    if (document.required && document.status !== 'VERIFIED') list.push({ type: 'DOCUMENT_REQUIRED', reference: document.title });
-    if (document.expiresAt && document.expiresAt < now) list.push({ type: 'DOCUMENT_EXPIRED', reference: document.title });
-  }
-  for(const bill of job.seaBills || []) {
-    for(const container of require('./blRegister').normalize({},bill).containers) {
-      if(container.freeTimeUntil && new Date(container.freeTimeUntil)<now && !container.emptyReturnedAt) list.push({type:'CONTAINER_OVERDUE',reference:container.number});
-    }
-    if(!(job.shipments || []).some(leg=>leg.id===bill.shipmentId&&leg.mode==='SEA'&&leg.status!=='CANCELLED'))continue;
-    if(bill.internalStatus!=='SEA_MATCHED'||require('./seaBills').issues(bill).includes('SEA_PACKING_CHANGED'))list.push({type:'SEA_REVIEW_REQUIRED',reference:bill.billNumber||job.jobNumber});
-    if(job.jobType==='RECEIVER'&&bill.releaseStatus!=='SEA_RELEASE_CONFIRMED')list.push({type:'SEA_RELEASE_PENDING',reference:bill.billNumber||job.jobNumber});
-  }
-  for (const invoice of job.invoices || []) if (invoice.status !== 'CANCELLED' && invoice.dueDate && invoice.dueDate < now && invoiceBalance(invoice).gt(0)) list.push({ type: 'INVOICE_OVERDUE', reference: invoice.invoiceNumber });
-  if ((job.charges || []).some(charge => charge.status === 'PROPOSED')) list.push({ type: 'APPROVAL_REQUIRED', reference: job.jobNumber });
-  return list;
-}
-function presentJob(job) {
-  return { ...job, financials: financials(job), alerts: alerts(job), invoices: job.invoices.map(invoice => ({ ...invoice, balance: invoiceBalance(invoice).toFixed(2) })) };
-}
-async function syncJob(tx, jobId) {
-  if (!jobId) return;
-  const job = await tx.jobOrder.findUnique({ where: { id: jobId }, include: { shipments: true, packingLists: true, packingHeader: true } });
-  if (!job || ['CLOSED', 'CANCELLED'].includes(job.status)) return;
-  const active = job.shipments.filter(shipment => shipment.status !== 'CANCELLED');
-  const receiptDone = job.packingHeader?.status === 'FINAL' && job.packingLists.filter(record => record.direction === 'INBOUND').every(record => record.status === 'FINAL');
-  const status = job.jobType === 'RECEIVER' ? (receiptDone && active.every(shipment => FINAL_SHIPMENTS.includes(shipment.status)) ? 'DELIVERED' : job.packingLists.length || active.length ? 'IN_PROGRESS' : 'BOOKED')
-    : active.length && active.every(shipment => FINAL_SHIPMENTS.includes(shipment.status)) ? 'DELIVERED'
-    : active.some(shipment => shipment.status !== 'PENDING' && shipment.status !== 'ASSIGNED') ? 'IN_PROGRESS' : 'BOOKED';
-  if (job.status !== status) await tx.jobOrder.update({ where: { id: jobId }, data: { status } });
-}
-function checkJobClosure(job) {
-  require('./seaBills').checkSeaClosure(job);
-  if (job.jobType === 'RECEIVER') {
-    fail(job.packingHeader?.status === 'FINAL', 'Finalize the receiving packing header before closing', 409);
-    fail(!['CLOSED', 'CANCELLED'].includes(job.status), 'This job is already closed or cancelled', 409);
-    fail((job.shipments || []).filter(shipment => shipment.status !== 'CANCELLED').every(shipment => FINAL_SHIPMENTS.includes(shipment.status)), 'Complete all transport legs before closing this job', 409);
-  } else fail(job.status === 'DELIVERED', 'Complete all transport legs before closing this job', 409);
-  fail((job.packingLists || []).every(record => record.status === 'FINAL'), 'Finalize packing records before closing', 409);
-  fail(job.documents.filter(document => document.required).every(document => document.status === 'VERIFIED'), 'Verify all required documents before closing', 409);
-  fail(job.documents.filter(document => document.required).every(document => !document.expiresAt || document.expiresAt >= new Date()), 'Renew expired required documents before closing', 409);
-  fail(job.charges.every(charge => charge.status !== 'PROPOSED'), 'Review pending charges before closing', 409);
-  fail(job.shipments.every(shipment => !shipment.containerNumber || shipment.emptyReturnedAt), 'Return empty containers before closing', 409);
-  const totals = financials(job);
-  fail(money(totals.unbilled).eq(0) && money(totals.receivable).eq(0) && money(totals.payable).eq(0), 'Settle invoices and vendor costs before closing', 409);
-  fail(money(totals.internalOutstanding).eq(0), 'Settle internal operating costs before closing', 409);
-  const stock = (job.operations || []).filter(operation => operation.kind === 'WAREHOUSE').reduce((total, operation) => total + (operation.status === 'IN' ? operation.quantity : -operation.quantity), 0);
-  fail(stock === 0, 'Release warehouse cargo before closing', 409);
-  fail(!job.operations.some(operation => operation.kind === 'CLAIM' && !['SETTLED', 'REJECTED'].includes(operation.status)), 'Resolve open claims before closing', 409);
-  fail(!job.invoices.some(invoice => ['PENDING','SUBMITTED','UNDER_REVIEW'].includes(invoice.status)), 'Approve draft invoices before closing', 409);
-}
-async function closeJob(tx, job) {
-  checkJobClosure(job);
-  return tx.jobOrder.update({ where: { id: job.id }, data: { status: 'CLOSED' } });
-}
 
-module.exports = { STAFF, OPERATORS, FINANCE, CURRENCIES, FINAL_SHIPMENTS, DOCUMENT_TYPES, fail, route, number, text, decimal, integer, date, choice, money, sum, transaction, audit, customer, vendor, mutableJob, cargo, quotationItems, quotationTotals, jobInclude, invoiceBalance, financials, alerts, presentJob, syncJob, checkJobClosure, closeJob };
+module.exports = { STAFF, OPERATORS, FINANCE, CURRENCIES, FINAL_SHIPMENTS, DOCUMENT_TYPES, fail, route, number, text, decimal, integer, date, choice, money, sum, transaction, audit, customer, vendor, mutableJob, cargo, invoiceBalance, financials };

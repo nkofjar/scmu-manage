@@ -36,12 +36,17 @@ async function save(tx,user,id,body) {
  fail(body.importConfirmed===true,'Periksa dan konfirmasi hasil pembacaan B/L.');
  fail(['DRAFT','FINAL'].includes(body.importCategory),'Pilih jenis dokumen B/L.');
  const session=await get(tx,user,body.importSessionId);
+ fail(!session.extracted?.split,'PDF ini sudah dipisahkan. Simpan setiap dokumen hasil pemisahan secara terpisah.',409);
  const existingSource=session.extracted?.sourceFileId;
  if(existingSource){fail(id===session.extracted.sourceBillId,'Sumber B/L harus tetap pada pengiriman asalnya.');const current=await register.get(tx,id);fail(current.files.some(f=>f.id===existingSource&&f.filename===session.filename),'File B/L sumber sudah berubah atau dihapus. Baca ulang dokumen.',409);}
- const result=id?await register.update(tx,user,id,body):await register.create(tx,user,body);
+ const reviewed={...body};
+ // Explicit confirmation/reread may hydrate omitted source evidence for older clients.
+ // Reviewed values, including an empty group list, always take precedence.
+ for(const key of ['cargoGroups','grossWeightKg'])if(reviewed[key]===undefined&&session.extracted?.fields?.[key]!==undefined)reviewed[key]=session.extracted.fields[key];
+ const result=id?await register.update(tx,user,id,reviewed):await register.create(tx,user,reviewed);
  if(!existingSource)await sea.attach(tx,user,result.jobId,result.id,{version:result.version,category:body.importCategory,note:'Sumber pengisian B/L; hasil pembacaan dikonfirmasi admin.'},{filename:session.filename,originalname:session.originalName,mimetype:session.mimeType,size:session.size});
  const bill=await register.get(tx,result.id);
- await tx.seaBill.update({where:{id:bill.id},data:{registerData:{...bill.registerData,blImport:{hash:session.hash,parser:session.extracted.parser,importedById:user.id,importedAt:new Date().toISOString(),sessionId:session.id}}}});
+ await tx.seaBill.update({where:{id:bill.id},data:{registerData:{...bill.registerData,blImport:{hash:session.hash,parser:session.extracted.parser,...(session.extracted.splitSource?{splitSource:session.extracted.splitSource}:{}),importedById:user.id,importedAt:new Date().toISOString(),sessionId:session.id}}}});
  await tx.bLImportSession.delete({where:{id:session.id}});
  await audit(tx,user,'BL_IMPORT_CONFIRMED','JobOrder',bill.jobId,{seaBillId:bill.id,hash:session.hash,parser:session.extracted.parser});
  return register.present(await register.get(tx,bill.id));

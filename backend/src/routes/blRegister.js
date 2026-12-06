@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const prisma = require('../prisma');
 const {authenticate,authorize} = require('../middleware/auth');
-const {STAFF,route,transaction,text} = require('../services/jpt');
+const {STAFF,route,transaction,text,fail} = require('../services/jpt');
 const register = require('../services/blRegister');
 router.use(authenticate,authorize(...STAFF));
 router.get('/export.xlsx',require('../services/registerExport').exportHandler);
@@ -22,16 +22,20 @@ router.get('/:id/activity',route(async(req,res)=>{
 router.get('/:id/workspace',route(async(req,res)=>res.json(await transaction(tx=>require('../services/blWorkspace').get(tx,req.params.id)))));
 router.put('/:id/workspace',route(async(req,res)=>res.json(await transaction(tx=>require('../services/blWorkspace').update(tx,req.user,req.params.id,req.body)))));
 router.post('/:id/operational-costs',route(async(req,res)=>res.status(201).json(await transaction(tx=>require('../services/blWorkspace').createCost(tx,req.user,req.params.id,req.body)))));
+router.post('/:id/operational-costs/sync',route(async(req,res)=>res.json(await transaction(tx=>require('../services/blOperationalCosts').syncBill(tx,req.user,req.params.id,req.body)))));
+router.post('/:id/driver-operations/wages/preview',route(async(req,res)=>res.json(await transaction(tx=>require('../services/bonratePricing').previewBill(tx,req.user,req.params.id,req.body)))));
 router.get('/:id/driver-operations',route(async(req,res)=>res.json(await transaction(tx=>require('../services/billDriverOperations').list(tx,req.params.id)))));
+router.post('/:id/driver-operations/works/:workId/print',route(async(req,res)=>{const result=await require('../services/driverDispatch').printBill(prisma,req.user,req.params.id,req.params.workId,req.body);res.type('application/pdf').attachment(result.filename).set('Cache-Control','private, no-store').send(result.bytes);}));
 router.post('/:id/driver-operations/works',route(async(req,res)=>res.status(201).json(await transaction(tx=>require('../services/billDriverOperations').saveWork(tx,req.user,req.params.id,null,req.body)))));
 router.put('/:id/driver-operations/works/:workId',route(async(req,res)=>res.json(await transaction(tx=>require('../services/billDriverOperations').saveWork(tx,req.user,req.params.id,req.params.workId,req.body)))));
+router.delete('/:id/driver-operations/works/:workId',route(async(req,res)=>res.json(await transaction(tx=>require('../services/billDriverOperations').deleteWork(tx,req.user,req.params.id,req.params.workId,req.body)))));
 router.post('/:id/driver-operations/works/:workId/status',route(async(req,res)=>res.json(await transaction(tx=>require('../services/billDriverOperations').transition(tx,req.user,req.params.id,req.params.workId,req.body)))));
 router.post('/:id/driver-operations/evidence',require('../middleware/rateLimiter').uploadLimiter,route(async(req,res)=>{const files=require('../services/jobFiles');let saved=false;try{await new Promise((resolve,reject)=>files.uploadAny(req,res,error=>error?reject(error):resolve()));const result=await transaction(tx=>require('../services/billDriverOperations').attachEvidence(tx,req.user,req.params.id,req.body,req.file));saved=true;res.status(201).json(result);}finally{if(!saved&&req.file)await files.removeFile(req.file.filename);}}));
 router.get('/:id/driver-bons',route(async(req,res)=>res.json(await require('../services/driverBons').list(prisma,req.params.id))));
-router.post('/:id/driver-bons/estimate',route(async(req,res)=>res.json(await transaction(async tx=>{const bill=await register.get(tx,req.params.id);await require('../services/seaBills').getBill(tx,bill.jobId,bill.id,req.body.version);return require('../services/driverTariffs').estimate(tx,req.body.bon,bill);}))));
-router.post('/:id/driver-bons',route(async(req,res)=>res.status(201).json(await transaction(tx=>require('../services/driverBons').save(tx,req.user,req.params.id,null,req.body)))));
-router.put('/:id/driver-bons/:bonId',route(async(req,res)=>res.json(await transaction(tx=>require('../services/driverBons').save(tx,req.user,req.params.id,req.params.bonId,req.body)))));
-router.post('/:id/driver-bons/:bonId/cost',route(async(req,res)=>res.status(201).json(await transaction(tx=>require('../services/driverBons').proposeCost(tx,req.user,req.params.id,req.params.bonId,req.body)))));
+router.post('/:id/driver-bons/estimate',route(async()=>{fail(false,'Catatan bon lama hanya dapat dibaca. Gunakan Bonrate setelah pengantaran.',410);}));
+router.post('/:id/driver-bons',route(async()=>{fail(false,'Catatan bon lama hanya dapat dibaca. Gunakan Bonrate setelah pengantaran.',410);}));
+router.put('/:id/driver-bons/:bonId',route(async()=>{fail(false,'Catatan bon lama hanya dapat dibaca. Gunakan Bonrate setelah pengantaran.',410);}));
+
 router.get('/:id',route(async(req,res)=>res.json(register.present(await register.get(prisma,req.params.id)))));
 router.post('/',route(async(req,res)=>{
  text(req.body.billNumber,'BL number',100,true);register.normalize(req.body);

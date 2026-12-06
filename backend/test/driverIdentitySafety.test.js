@@ -1,5 +1,9 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const identity=require('../src/services/driverIdentity'),{masters,d,v}=require('./driverIdentityDispatch.test');
+const identity=require('../src/services/driverIdentity');
+const {INTERNAL_COMPANY_ID}=require('../src/services/access');
+const d={id:'d',name:'Same Name',isActive:true,companyId:INTERNAL_COMPANY_ID,employmentType:'INTERNAL',licenseClass:'BII',licenseExpiry:'2028-01-01',company:{id:INTERNAL_COMPANY_ID,name:'SCMU',isActive:true,isInternal:true}};
+const v={id:'v',registrationNo:'PA123',isActive:true,companyId:INTERNAL_COMPANY_ID,ownershipType:'OWN',company:d.company};
+function masters(){return {company:{findUnique:async({where})=>where.id===INTERNAL_COMPANY_ID?d.company:null},driver:{findUnique:async({where})=>where.id==='d'?d:null,findMany:async()=>[d,{...d,id:'d2'}]},vehicle:{findUnique:async({where})=>where.id==='v'?v:null,findMany:async()=>[v]},shippingJourney:{findMany:async()=>[{data:{driverOperations:{works:[{id:'old',driverName:'Same Name',vehicleNumber:'PA123'}]}}}]},seaBill:{findMany:async()=>[]}};}
 test('compliance snapshots are server-owned, preserved on edits and cleared on identity removal',async()=>{
  const tx=masters(),saved=await identity.resolve(tx,{driverId:'d',vehicleId:'v',compliance:{driver:{licenseClass:'FAKE'}}});assert.equal(saved.compliance.driver.licenseClass,'BII');
  const edited=await identity.resolve(tx,{driverId:'d',vehicleId:'v',compliance:{driver:{licenseClass:'FAKE'}}},saved);assert.deepEqual(edited.compliance,saved.compliance);

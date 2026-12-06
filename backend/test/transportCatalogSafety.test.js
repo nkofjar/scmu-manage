@@ -16,8 +16,10 @@ test('inactive master scopes cannot be selected or enabled, but existing inactiv
  assert.equal((await request('/jpt-tariffs/t',{version:1,enabled:false},'PUT')).status,200);
  assert.equal((await request('/jpt-tariffs/t',{version:2,enabled:true},'PUT')).status,422);
 }));
-test('driver tariffs reject new master scopes that driver matching cannot enforce',async()=>{
- const tx={jptTariff:{create:async()=>({id:'x'}),findMany:async()=>[]},route:{findUnique:async()=>({isActive:true})},operatingCostType:{findUnique:async()=>({isActive:true})},activityLog:{create:async()=>({})}};
- const driver={...base,category:'DRIVER_BON',unit:'RIT',rateType:'RB',effectiveFrom:'2026-11-01'};
- for(const scope of [{routeId:'r'},{ownershipType:'VENDOR'},{operatingCostTypeId:'c'}])await assert.rejects(tariffs.save(tx,{role:'ADMIN'},null,{...driver,...scope}),e=>e.status===422);
+test('retired driver tariffs reject all new master scopes with 410 before reads or writes',async()=>{
+ let writes=0;const write=async()=>{writes++;throw new Error('Retired driver tariff must not write');},read=async()=>assert.fail('Retirement must precede catalog scope or pricing reads');
+ const tx={jptTariff:{create:write,update:write,updateMany:write,findMany:read},route:{findUnique:read},operatingCostType:{findUnique:read},activityLog:{create:write}};
+ const driver={...base,category:'DRIVER_BON',unit:'RIT',rateType:'RB',effectiveFrom:'2026-11-01'},before=structuredClone(driver);
+ for(const scope of [{},{routeId:'r'},{ownershipType:'VENDOR'},{operatingCostTypeId:'c'}])await assert.rejects(tariffs.save(tx,{role:'ADMIN'},null,{...driver,...scope}),e=>e.status===410);
+ assert.equal(writes,0);assert.deepEqual(driver,before);
 });

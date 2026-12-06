@@ -2,14 +2,16 @@ export const blScopeEnglish = {
  'Catat serah terima yang sudah selesai untuk membuat bonrate. Lampiran bukti dapat dipilih atau diunggah bila diperlukan, tetapi tidak wajib.':'Record completed handovers to create bonrate. Evidence attachments may be selected or uploaded if needed, but are not required.',
  'Unggah Bukti Serah Terima Barang (opsional)':'Upload Goods Handover Evidence (optional)',
  'Lampiran bukti bersifat opsional.':'Evidence attachments are optional.',
+ 'Unggah bila diperlukan; serah terima dapat disimpan tanpa lampiran.':'Upload if needed; handovers can be saved without attachments.',
+ 'Lepas lampiran':'Detach attachment',
+ 'Gunakan':'Use',
  'Pilih berkas tersimpan atau unggah bila diperlukan; serah terima dapat disimpan tanpa lampiran.':'Select a stored file or upload if needed; handovers can be saved without attachments.',
  "Isi manual":"Enter manually",
  "Tonase":"Tonnage",
  "Rute pengantaran":"Delivery route",
  "Identitas manual tidak dipetakan otomatis. Petakan ke master sebelum rekap upah.":"Manual identities are not mapped automatically. Map to master records before payroll.",
  "Bonrate dicatat setelah seluruh pengantaran selesai. Setiap pemilik memiliki serah terima. Lampiran bukti bersifat opsional. Setelah disimpan, bonrate dapat langsung dicetak. Draf adalah pemeriksaan administrasi, bukan jadwal pengantaran.":"Record bonrate only after all deliveries are complete. Each owner has a handover. Evidence attachments are optional. Once saved, bonrate can be printed directly. Draft means administrative review, not delivery scheduling.",
- "Tonase dan RBS dicatat terpisah tanpa memakai jatah RB/RK.":"Tonnage and RBS are recorded separately without using RB/RK quotas.",
- "Satu bonrate mencatat satu pekerjaan untuk satu kontainer. Hanya RB/RK memakai jatah rit; Tonase dan RBS dicatat terpisah tanpa memakai jatah RB/RK. Verifikasi belum berarti dibayar.":"One bonrate records one work for one container. Only RB/RK use trip quotas; Tonnage and RBS are recorded separately without using RB/RK quotas. Verification does not mean payment.",
+
  "Bukti serah terima dan jenis angkutan sudah saya periksa.":"I have checked the handover evidence and transport type.",
  'Lengkapi seluruh serah terima: pemilik, penerima, tujuan, barang, tanggal aktual, dan kontainer yang sama. Lampiran bukti bersifat opsional.':'Complete every handover: owner, recipient, destination, goods, actual date, and the same container. Evidence attachments are optional.',
  'Catat Bonrate':'Record Bonrate',
@@ -144,12 +146,11 @@ export const blScopeEnglish = {
  'Lampiran sudah dihapus, tetapi tampilan belum diperbarui. Muat ulang data tanpa menghapus ulang.':'The attachment was removed, but the view could not be refreshed. Reload the data without deleting again.',
  'Pilih B/L untuk Bonrate Sopir':'Select a B/L for driver vouchers',
  'Buka B/L terkait untuk mengelola bukti dan bonrate sopir.':'Open the relevant B/L to manage evidence and driver vouchers.',
- "Hanya pekerjaan dan bukti milik B/L ini ditampilkan. Jatah dan rekap upah gabungan dikelola terpisah.":"Only work and evidence belonging to this B/L are shown. Combined quotas and payroll recaps are managed separately.",
+
  "Semua format dokumen, maksimal 5 MB. Bukti disimpan pada B/L ini.":"All document formats, up to 5 MB. Evidence is saved to this B/L.",
  "Ada pekerjaan pada kontainer bersama yang belum dipetakan ke B/L. Gunakan pengelolaan gabungan untuk memeriksa pemetaan.":"Some shared-container work has not been mapped to a B/L. Use combined management to review the mapping.",
  "Pengaturan lanjutan dan rekap gabungan":"Advanced settings and combined recaps",
- "Jatah kontainer, rekonsiliasi bon lama, rekap upah, dan pembayaran mencakup seluruh B/L dalam pengiriman kapal.":"Container quotas, legacy voucher reconciliation, payroll recaps and payments cover all B/Ls in the vessel shipment.",
- "Buka jatah dan rekap upah gabungan":"Open combined quotas and payroll recaps",
+
  "Tambah barang":"Add goods",
 
  "Total PL mitra":"Total partner PL files",
@@ -161,7 +162,7 @@ export const blScopeEnglish = {
  "Menghapus…":"Removing…",
  "Konfirmasi hapus lampiran":"Confirm attachment removal",
  "Operasional gabungan pengiriman":"Combined shipment operations",
- "Lingkup seluruh pengiriman: jatah kontainer bersama, rekap upah, dan pembayaran lintas B/L.":"Shipment-wide scope: shared container quotas, payroll recaps and payments across B/Ls.",
+
  "Packing List & Rekap pengiriman":"Shipment Packing Lists & recaps",
  "Seluruh sumber Packing List mitra ditampilkan per B/L. Rekap barang memakai rincian yang sudah dikonfirmasi.":"All partner Packing List sources are shown by B/L. Goods recaps use confirmed details.",
  "Status rincian PL":"PL detail status",

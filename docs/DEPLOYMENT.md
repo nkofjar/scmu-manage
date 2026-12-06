@@ -1,212 +1,46 @@
-# SCMU — Deployment Guide
+# SCMU — Instalasi dan operasi
 
----
+## Batas izin
 
-## 🐳 Docker Deployment (Recommended)
+Restart layanan bukan provisioning. Jangan install, generate Prisma, migrate, seed, build, menghapus database atau mengganti secret hanya karena diminta menjalankan ulang aplikasi. Periksa database tujuan, backup dan izin perubahan terlebih dahulu. Tidak ada kredensial default yang dipublikasikan di panduan.
 
-### Minimum Server Requirements
-| Resource | Minimum | Recommended |
-|----------|---------|-------------|
-| CPU | 1 vCPU | 2 vCPU |
-| RAM | 1 GB | 2 GB |
-| Disk | 10 GB | 20 GB |
-| OS | Ubuntu 22.04 LTS | Ubuntu 22.04 LTS |
+## Demo Windows yang sudah tersedia
 
-### Step-by-Step
+Gunakan `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-demo.ps1 -RuntimeOnly` dari root. Cluster demo harus sudah berjalan di loopback 55432, secret/dependensi/Prisma Client sudah tersedia. Frontend Vite dev menggunakan source. Tidak ada fallback provisioning otomatis bila prasyarat gagal. Detail: [DEMO](DEMO.md).
 
-**1. Install Docker**
-```bash
-curl -fsSL https://get.docker.com | sh
-sudo usermod -aG docker $USER
-newgrp docker
-```
+`-SkipSeed` **bukan** restart ringan: tetap install bila perlu, generate, migrate deploy dan build. Jalur normal tanpa switch tersebut dapat menjalankan seed. Hentikan hanya proses proyek yang terverifikasi; jangan menganggap port yang sama membuktikan kepemilikan.
 
-**2. Clone and configure**
-```bash
-git clone https://github.com/nameisjar/scmu-manage.git
-cd scmu-manage
-cp .env.example .env
-nano .env   # Set strong passwords and secrets
-```
+## Provisioning manual yang disetujui
 
-Critical values to change in `.env`:
-```env
-POSTGRES_PASSWORD=use_a_strong_password_here
-JWT_SECRET=use_a_64_char_random_string_here
-FRONTEND_URL=https://your-domain.com
-VITE_API_URL=https://your-domain.com/api  # or https://api.your-domain.com
-```
+Node.js 22.13+ seri 22 atau 24+, npm dan PostgreSQL kompatibel. Salin contoh environment hanya jika file tujuan belum ada; isi konfigurasi secara privat. Jangan menyalin environment demo ke production.
 
-**3. Start services**
-```bash
-docker compose up -d
-```
-
-**4. Initialize the database**
-```bash
-docker compose exec backend npx prisma migrate deploy
-docker compose exec backend node prisma/seed.js
-```
-
-**5. Verify**
-```bash
-docker compose ps          # All services should be "running"
-curl http://localhost:5000/health  # Should return {"status":"ok"}
-```
-
----
-
-## 🔒 HTTPS with Nginx Reverse Proxy
-
-Install Certbot and Nginx on the host:
-```bash
-sudo apt install nginx certbot python3-certbot-nginx -y
-sudo certbot --nginx -d your-domain.com
-```
-
-Create `/etc/nginx/sites-available/scmu`:
-```nginx
-server {
-    listen 443 ssl;
-    server_name your-domain.com;
-
-    ssl_certificate /etc/letsencrypt/live/your-domain.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
-
-    # Frontend
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-    }
-
-    # Backend API
-    location /api/ {
-        proxy_pass http://localhost:5000/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    }
-
-    # WebSocket
-    location /socket.io/ {
-        proxy_pass http://localhost:5000/socket.io/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    # File uploads
-    location /uploads/ {
-        proxy_pass http://localhost:5000/uploads/;
-    }
-}
-
-server {
-    listen 80;
-    server_name your-domain.com;
-    return 301 https://$host$request_uri;
-}
-```
-
-```bash
-sudo ln -s /etc/nginx/sites-available/scmu /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
-```
-
----
-
-## 🛠️ Manual (Development) Setup
-
-### Prerequisites
-- Node.js 18+
-- PostgreSQL 15+
-- npm 9+
-
-### Backend
 ```bash
 cd backend
-cp .env.example .env
-# Edit .env with your PostgreSQL credentials
-
-npm install
+npm ci
 npx prisma generate
-npx prisma migrate dev --name init
-node prisma/seed.js
+npx prisma migrate deploy
 npm run dev
-# → API running at http://localhost:5000
 ```
 
-### Frontend
+Di terminal terpisah: `cd frontend`, `npm ci`, lalu `npm run dev`. Ini langkah development/provisioning, bukan prosedur restart. Backend default 5000, Vite dev 5173. Di Windows, Prisma DLL yang terkunci perlu ditangani dengan penghentian proses proyek yang benar dan izin restart, bukan mematikan semua Node.
+
+## Docker Compose
+
+Periksa `docker-compose.yml` dan konfigurasi root secara privat. Stack memakai PostgreSQL 15, backend 5000 dan frontend 3000. Setelah provisioning/build disetujui:
+
 ```bash
-cd frontend
-cp .env.example .env
-# Set VITE_API_URL=http://localhost:5000
-
-npm install
-npm run dev
-# → UI running at http://localhost:5173
-```
-
----
-
-## ♻️ Maintenance
-
-### Backup PostgreSQL
-```bash
-docker compose exec postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup_$(date +%Y%m%d).sql
-```
-
-### Restore backup
-```bash
-cat backup_20240315.sql | docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"'
-```
-
-### View logs
-```bash
-docker compose logs -f backend    # Backend logs
-docker compose logs -f postgres   # DB logs
-```
-
-### Update to latest version
-```bash
-git pull origin main
-docker compose build
-docker compose up -d
+docker compose up -d --build
 docker compose exec backend npx prisma migrate deploy
 ```
 
-### Reset everything (⚠️ destructive)
-```bash
-docker compose down -v   # Removes volumes including DB
-docker compose up -d
-docker compose exec backend npx prisma migrate deploy
-docker compose exec backend node prisma/seed.js
-```
+Tidak ada seed/reset otomatis dalam petunjuk ini. `docker compose down -v` menghapus volume dan **bukan** langkah maintenance/restart yang aman. Backup/restore dan pemulihan harus dirancang terhadap database/volume tujuan yang telah diverifikasi; jangan menguji restore di database operasional.
 
----
+## Environment dan produksi
 
-## 🔑 Environment Variables Reference
+Periksa nama opsi dari contoh konfigurasi tanpa mencetak isinya: `DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`, `PORT`, `NODE_ENV`, `VITE_API_URL`. Gunakan secret kuat yang dikelola privat, origin frontend sesuai deployment, reverse proxy HTTPS, serta penyimpanan upload privat yang dipersistenkan dan dicadangkan bersama database. Jangan mengekspos mode demo/trust atau Vite dev sebagai production.
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `POSTGRES_DB` | Yes | Database name |
-| `POSTGRES_USER` | Yes | DB username |
-| `POSTGRES_PASSWORD` | Yes | DB password (use strong value) |
-| `JWT_SECRET` | Yes | JWT signing secret (64+ chars) |
-| `JWT_EXPIRES_IN` | No | Token expiry, default `7d` |
-| `NODE_ENV` | No | `production` or `development` |
-| `FRONTEND_URL` | Yes | Frontend URL for CORS |
-| `VITE_API_URL` | Yes | Backend API URL for frontend |
+## Verifikasi terpisah
 
----
+`GET /health` hanya pemeriksaan HTTP dasar; verifikasi akses database terautentikasi dan source frontend secara terpisah. Runner [backend isolated dan frontend](../README.md#pengujian-saat-ini) bukan bukti provisioning berhasil. Tes integrasi/browser dapat menulis fixture; perlu target terisolasi dan izin tersendiri. Tidak ada hasil tes/deployment yang diklaim oleh dokumen ini.
 
-## 📊 Health Check Endpoints
-
-```bash
-GET /health
-# Response: { "status": "ok", "service": "SCMU API", "version": "1.0.0" }
-```
+Cleanup alur inti tidak menghapus schema/history atau membuka kunci invoice/payment/upah lama. Lihat [CODE-CLEANUP](CODE-CLEANUP.md).

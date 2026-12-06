@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {homedir} from 'node:os';
+import path from 'node:path';
+const require=createRequire(new URL('../frontend/package.json',import.meta.url));
+const React=require('react'),{create,act}=require('react-test-renderer'),{MemoryRouter}=require('react-router-dom'),{createServer}=require('vite');
+const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal;ReactDOM.createPortal=children=>children;
+globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener(){},removeEventListener(){}};
+globalThis.localStorage={getItem:()=>null,setItem(){}};
+globalThis.window={localStorage,location:{href:'http://localhost'},addEventListener(){},removeEventListener(){}};
+const cacheDir=await mkdtemp(path.join(homedir(),'AppData/Local/hermes/cache/scratch/voyage-packing-complete-'));
+const api=globalThis.__completeSelectionAPI={};
+const server=await createServer({configFile:false,envFile:false,cacheDir,root:fileURLToPath(new URL('../frontend',import.meta.url)),esbuild:{jsx:'automatic'},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom',plugins:[{name:'complete-selection-api-boundary',enforce:'pre',resolveId(source){if(/(?:^|\/)api\/client(?:\.js)?$/.test(source.replaceAll('\\','/')))return '\0complete-selection-api';},load(id){if(id==='\0complete-selection-api')return 'export default globalThis.__completeSelectionAPI;';}}]});
+let mounted;
+try{
+ const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
+ const {default:Manager}=await server.ssrLoadModule('/src/pages/BL/VoyagePacking.jsx');
+ const bills=['a','b','c'].map(id=>({id,journeyId:'j',version:1,billNumber:'BL-'+id,containers:[{number:'C-'+id}]}));
+ const ids=bills.map(b=>b.id),selection=bills.map(({id,version})=>({id,version}));
+ let requests=[],failPreview=true,saved=0;
+ const preview=body=>({documentScope:body.outputScope,journeyId:'j',title:'PACKING LIST',number:'PL',vesselName:'SHIP',voyageNumber:'V1',selection:body.selection,records:body.selection.map(s=>({billId:s.id,rows:[]})),groups:[],warnings:[],fingerprint:'fixture'});
+ const get=async url=>{requests.push({method:'GET',url});return {data:bills.find(b=>url==='/bl-register/'+b.id)};};
+ const post=async(url,body)=>{requests.push({method:'POST',url,body});if(url==='/operations/voyage-packing')return {data:new Blob(['synthetic workbook'])};assert.equal(url,'/operations/voyage-packing/preview');if(failPreview){failPreview=false;throw Error('synthetic preview failure');}return {data:preview(body)};};
+ const tree=props=>React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,{future:{v7_startTransition:true,v7_relativeSplatPath:true}},React.createElement(Manager,{initialIds:ids,lockSelection:true,expectedJourneyId:'j',onClose(){},onSaved(){saved++;},...props})));
+ const mount=async(props={})=>{if(mounted)await act(async()=>mounted.unmount());requests=[];api.get=get;api.post=post;await act(async()=>{mounted=create(tree(props));});};
+ const stage=()=>mounted.root.findByProps({'data-voyage-packing':true}).props['data-stage'];
+ const button=label=>mounted.root.findAllByType('button').find(b=>b.children.join('')===label);
+ const check=id=>mounted.root.findByProps({'aria-label':'Pilih BL-'+id});
+ await mount();assert.equal(stage(),'SELECT');assert(JSON.stringify(mounted.toJSON()).includes('synthetic preview failure'));
+ const retained=check('b').props.onChange;
+ await act(async()=>retained({target:{checked:false}}));
+ await act(async()=>button('Siapkan rekap (3)')?.props.onClick());
+ const previews=requests.filter(r=>r.method==='POST');
+ assert.equal(previews.length,2,'Failed automatic preview retry must remain available for the complete initial selection');
+ assert.deepEqual(previews.at(-1).body.selection,selection,'Retry includes every initial B/L even after a retained checkbox handler is invoked');
+ assert.equal(stage(),'PREVIEW');
+ console.log('PASS failed initial preview -> retained checkbox -> retry preserves all initial IDs');
+ failPreview=true;await mount();assert.equal(check('a').props.disabled,true,'Fixed selection controls are disabled after failed preview');
+ console.log('PASS fixed-selection checkboxes are disabled');
+}finally{
+ if(mounted)await act(async()=>mounted.unmount());await server.close();await rm(cacheDir,{recursive:true,force:true});ReactDOM.createPortal=portal;delete globalThis.window;delete globalThis.document;delete globalThis.localStorage;delete globalThis.__completeSelectionAPI;
+}

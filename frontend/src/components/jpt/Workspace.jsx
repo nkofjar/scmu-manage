@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import { useLanguage } from '../../i18n/LanguageContext';
@@ -6,7 +6,7 @@ import { Button, Modal, Spinner, StatusBadge } from '../common';
 import Pagination, { usePagination, usePageCorrection } from '../common/Pagination';
 import { pageInfo } from '../common/paginationState.mjs';
 
-export function useResource(url) {
+export function useResource(url, complete = false) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(Boolean(url));
   const [error, setError] = useState('');
@@ -17,18 +17,39 @@ export function useResource(url) {
     if (!url) { setLoading(false); return; }
     const controller = new AbortController();
     setLoading(true); setError('');
-    api.get(url, { signal: controller.signal }).then(response => { setData(response.data); setLoadedUrl(url); }).catch(error => {
+    const load = async () => {
+      const response = await api.get(url, { signal: controller.signal });
+      let result = response.data;
+      // Combined catalogs need the whole read-only set before joining and paging.
+      if (complete && Array.isArray(result?.data) && Number.isFinite(result.total)) {
+        const rows = [...result.data];
+        let page = Number(result.page || 1);
+        const limit = Number(result.limit || new URLSearchParams(url.split('?')[1]).get('limit') || 200);
+        while (rows.length < result.total) {
+          const [path, query = ''] = url.split('?');
+          const params = new URLSearchParams(query); params.set('page', String(++page)); params.set('limit', String(limit));
+          const next = (await api.get(`${path}?${params}`, { signal: controller.signal })).data;
+          if (!Array.isArray(next?.data) || !next.data.length || next.page != null && Number(next.page) !== page) throw new Error('Incomplete catalog response');
+          rows.push(...next.data);
+        }
+        result = { ...result, data: rows };
+      }
+      if (!controller.signal.aborted) { setData(result); setLoadedUrl(url); }
+    };
+    load().catch(error => {
       if (error.code !== 'ERR_CANCELED') setError(error.response?.data?.message || error.message);
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [url, version]);
+  }, [url, version, complete]);
   return { data, loading, error, reload, update: setData, loadedUrl };
 }
 export function usePagedResource(path, filters = {}, scope = '') {
   const paging=usePagination(scope);const search=useDebouncedValue(filters.search);const pending=search!==filters.search;
+  const filterKey=JSON.stringify([path,filters]);const previousFilters=useRef(filterKey);
+  useEffect(()=>{if(previousFilters.current!==filterKey){previousFilters.current=filterKey;if(paging.page!==1)paging.onPageChange(1);}},[filterKey,paging.page,paging.onPageChange]);
   const query=new URLSearchParams(Object.entries({...filters,...(filters.search!==undefined?{search}:{}),...paging.params}).filter(([,value])=>value!==''&&value!==null&&value!==undefined));
   const url=path?`${path}?${query}`:null;const resource=useResource(url);const ready=resource.loadedUrl===url&&!!resource.data;const total=ready?resource.data.total:0;
-  useEffect(()=>{if(ready&&!pending&&!resource.loading&&resource.data.page!==paging.page)paging.onPageChange(resource.data.page);},[ready,pending,resource.loading,resource.data?.page,paging.page,paging.onPageChange]);
+  useEffect(()=>{if(ready&&!pending&&!resource.loading&&Number.isInteger(resource.data.page)&&resource.data.page!==paging.page)paging.onPageChange(resource.data.page);},[ready,pending,resource.loading,resource.data?.page,paging.page,paging.onPageChange]);
   return {...resource,loading:pending||resource.loading||(!ready&&!resource.error&&!!path),rows:ready?resource.data.data:[],pagination:{...paging,total,page:ready?resource.data.page:paging.page,server:true,loading:pending||resource.loading||(!ready&&!resource.error&&!!path)}};
 }
 export function useDebouncedValue(value, delay=300) {
@@ -51,6 +72,13 @@ export function useAction(reload) {
 export function Notice({ message }) {
   const { t } = useLanguage();
   return message ? <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">{t(message)}</div> : null;
+}
+// Keep primary create actions adjacent to their table, separate from row actions.
+export function TableToolbar({ children, action }) {
+  return <div data-table-controls className="flex flex-col gap-3 sm:flex-row sm:items-end">
+    <div data-table-filters className="flex min-w-0 flex-1 flex-wrap items-end gap-3">{children}</div>
+    {action && <div data-table-add className="flex shrink-0 flex-wrap justify-end gap-2 sm:ml-auto">{action}</div>}
+  </div>;
 }
 export function Field({ label, children, wide = false }) {
   const id = useId();
@@ -157,21 +185,4 @@ export function ResourceState({ resource, children }) {
   if (resource.loading && !resource.data) return <Spinner />;
   return <><Notice message={resource.error} />{resource.data && children}</>;
 }
-export const JobLink = ({ job }) => <Link className="text-brand-400 hover:underline font-mono text-xs" to={`/jobs/${job.id}`}>{job.jobNumber}</Link>;
 export { Button, StatusBadge };
-export const CURRENCIES = ['IDR', 'USD', 'EUR', 'SGD', 'INR'];
-export const customerOptions = rows => rows.filter(row => row.isInternal).map(row => ({ value: row.id, label: row.name }));
-export const vendorOptions = rows => rows.filter(row => ['TRANSPORTER', 'BROKER', 'BOTH'].includes(row.type)).map(row => ({ value: row.id, label: row.name }));
-export const cargoFields = customers => [
-  { key: 'title', label: 'Title', required: true },
-  { key: 'originCity', label: 'Origin City', required: true }, { key: 'destCity', label: 'Destination City', required: true },
-  { key: 'serviceType', label: 'Service', options: ['DOMESTIC', 'EXPORT', 'IMPORT'], required: true },
-  { key: 'currency', label: 'Currency', options: CURRENCIES, required: true },
-  { key: 'cargoDescription', label: 'Cargo description', type: 'textarea', required: true, wide: true },
-  { key: 'packages', label: 'Packages', type: 'number', min: 1, step: 1, required: true },
-  { key: 'weightKg', label: 'Weight (kg)', type: 'number', min: 0, step: 0.001 },
-  { key: 'volumeCbm', label: 'Volume (CBM)', type: 'number', min: 0, step: 0.0001 },
-  { key: 'plannedPickup', label: 'Planned pickup', type: 'datetime-local' }, { key: 'expectedDelivery', label: 'Expected Delivery', type: 'datetime-local' },
-];
-export const emptyCargo = { title: '', originCity: '', destCity: '', serviceType: 'DOMESTIC', cargoDescription: '', packages: 1, weightKg: 0, volumeCbm: 0, currency: 'IDR', plannedPickup: '', expectedDelivery: '' };
-export const jobTypeField = t => ({ key: 'jobType', label: 'Job type', required: true, options: [{ value: 'SENDER', label: t('SCMU as sender') }, { value: 'RECEIVER', label: t('SCMU as receiver') }] });
