@@ -1,3 +1,5 @@
+> **HISTORIS — bukan panduan operasional saat ini.** Dokumen ini merekam implementasi/pengujian terdahulu; nama menu, API, aturan direktur/jatah/payroll, perintah setup dan hasil tes di bawah tidak membuktikan fitur aktif atau hasil checkout sekarang. Jangan jalankan prosedur/migrasi/seed/tes live dari catatan ini tanpa verifikasi dan izin terpisah. Gunakan [CURRENT-WORKFLOW](CURRENT-WORKFLOW.md), [CODE-CLEANUP](CODE-CLEANUP.md), dan [README](../README.md). Restart rutin menggunakan runtime-only, bukan SkipSeed.
+
 # Audit dan implementasi Register Pengiriman SCMU
 
 ## Hasil akhir

@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+import {mkdir} from 'node:fs/promises';
+import {checkPage} from './browser-check.mjs';
+const root=fileURLToPath(new URL('..',import.meta.url)),require=createRequire(new URL('../frontend/package.json',import.meta.url)),{createServer}=require('vite');
+process.chdir(path.join(root,'frontend'));
+const entry=`import React from 'react';
+import {createRoot} from 'react-dom/client';import {MemoryRouter} from 'react-router-dom';
+import {LanguageProvider} from '/src/i18n/LanguageContext.jsx';import {AuthProvider} from '/src/context/AuthContext.jsx';
+import Master from '/src/pages/Masters/OperatingCosts.jsx';import Catalog from '/src/pages/Masters/TransportCatalog.jsx';import Drivers from '/src/pages/Drivers/DriverList.jsx';
+import api from '/src/api/client.js';import '/src/index.css';import '/src/styles/workspace.css';
+const q=new URLSearchParams(location.search),en=q.get('language')==='en',mode=q.get('mode'),tr=(id,enText)=>en?enText:id;
+localStorage.setItem('scmu_user',JSON.stringify({name:'Fixture Admin',role:'ADMIN'}));
+const all=Array.from({length:215},(_,i)=>({id:'type-'+i,name:'Cost '+String(i).padStart(3,'0'),phone:'0800',rating:5,totalTrips:0,isActive:true,version:1})),reads=[];
+api.get=async url=>{reads.push(url);if(url.startsWith('/jpt-tariffs'))return {data:{data:[]}};if(url.startsWith('/companies'))return {data:{data:[]}};const query=new URL(url,location.origin).searchParams,page=Number(query.get('page')||1),limit=Number(query.get('limit')||200),search=(query.get('search')||'').toLowerCase(),rows=all.filter(r=>r.name.toLowerCase().includes(search));return {data:{data:rows.slice((page-1)*limit,page*limit),total:rows.length,page,limit}};};
+api.post=api.put=api.delete=async()=>{throw Error('Read-only fixture: unexpected mutation');};
+createRoot(document.getElementById('root')).render(<LanguageProvider initialLanguage={en?'en':'id'}><MemoryRouter><AuthProvider><main className="p-4 md:p-6 min-w-0">{mode==='goods'?<Catalog kind="goods"/>:mode==='drivers'?<Drivers/>:<Master/>}</main></AuthProvider></MemoryRouter></LanguageProvider>);
+const checks=[],check=(value,message)=>{if(!value)throw Error(message);checks.push(message);},wait=async fn=>{for(let i=0;i<240;i++){if(fn())return;await new Promise(r=>setTimeout(r,50));}throw Error('Timeout: '+document.body.textContent.slice(-500));},button=(label,scope=document)=>[...scope.querySelectorAll('button')].find(b=>b.textContent.trim()===label),set=(el,value)=>{const proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(el,value);el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));};
+(async()=>{try{
+ await wait(()=>document.querySelector('tbody tr')?.textContent.includes('Cost 000'));
+ const controls=document.querySelector('[data-table-controls]'),filters=controls.querySelector('[data-table-filters]'),add=controls.querySelector('[data-table-add]'),table=document.querySelector('table'),paging=document.querySelector('[data-pagination]');
+ check(!!filters.querySelector('input')&&add.querySelectorAll('button').length===1,'one main Add beside search');
+ check(!document.querySelector('header button'),'no duplicate Add in page header');
+ const fr=filters.getBoundingClientRect(),ar=add.getBoundingClientRect(),cr=controls.getBoundingClientRect();
+ check(ar.right<=innerWidth+1&&ar.right>=cr.right-2,'Add right aligned and contained');
+ if(innerWidth>=640)check(ar.left>=fr.right-1&&Math.abs(ar.bottom-fr.bottom)<3,'desktop filters left Add right');
+ else check(ar.top>=fr.bottom-1,'mobile Add wraps below filters');
+ check(table.getBoundingClientRect().top>=cr.bottom-1,'toolbar immediately before table');
+ check(getComputedStyle(controls).display==='flex','Tailwind layout styles loaded');
+ check(paging.textContent.includes('215'),'true 215-record total');
+ const next=()=>button(tr('Berikutnya','Next'),paging);check(next()&&!next().disabled,'next page available');next().click();
+ await wait(()=>document.querySelector('tbody tr')?.textContent.includes('Cost 010'));
+ check(mode==='master'||reads.some(url=>new URL(url,location.origin).searchParams.get('page')==='2'),'server lists request page 2');
+ set(paging.querySelector('select'),'25');await wait(()=>document.querySelectorAll('tbody tr').length===25&&document.querySelector('tbody tr')?.textContent.includes('Cost 000'));
+ check(true,'page size 25 resets first page');
+ set(filters.querySelector('input'),'Cost 214');await wait(()=>document.querySelectorAll('tbody tr').length===1&&document.querySelector('tbody tr')?.textContent.includes('Cost 214'));
+ check(true,'search beyond first fetched page and reset');
+ if(mode==='master'){add.querySelector('button').click();await wait(()=>document.querySelector('[data-operating-cost-entry-form]'));check(document.querySelectorAll('[data-operating-cost-entry-form] input,[data-operating-cost-entry-form] select').length===4,'Add still opens four-field editor');}
+ check(document.documentElement.scrollWidth<=innerWidth+1,'page contained at '+innerWidth);
+ document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:true,checks}));
+ }catch(error){document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:false,error:error.stack,checks}));}})();`;
+const fixtureId=path.join(root,'frontend','__table-consistency.jsx').replaceAll('\\','/');
+const server=await createServer({root:path.join(root,'frontend'),envFile:false,plugins:[{name:'table-consistency-fixture',resolveId(id){if(id==='/__table-consistency.jsx')return fixtureId;},load(id){if(id.replaceAll('\\','/')===fixtureId)return entry;},configureServer(server){server.middlewares.use(async(req,res,next)=>{if(!req.url.startsWith('/__table-consistency.html'))return next();res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__table-consistency.jsx"></script></body></html>'));});}}],server:{host:'127.0.0.1',port:0,hmr:false}});
+const output=path.join(process.env.TMPDIR,'table-consistency-browser');await mkdir(output,{recursive:true});await new Promise(resolve=>server.httpServer.listen(0,'127.0.0.1',resolve));
+try{for(const mode of ['master','goods','drivers'])for(const [width,language]of [[1440,'id'],[390,'id'],[1440,'en'],[390,'en']]){const result=await checkPage({chrome:process.env.SCMU_TEST_BROWSER||'C:/Program Files/Google/Chrome/Application/chrome.exe',output,width,height:1000,url:'http://127.0.0.1:'+server.httpServer.address().port+'/__table-consistency.html?mode='+mode+'&language='+language,screenshot:path.join(output,mode+'-'+language+'-'+width+'.png')});assert(result.ok,mode+' '+language+' '+width+': '+result.error+'; passed '+result.checks.join('; '));console.log('PASS '+mode+' '+language+' '+width+': '+result.checks.join('; '));}}finally{await server.close();}

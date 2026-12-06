@@ -2,11 +2,18 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {homedir} from 'node:os';
 import {mkdir} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {checkPage} from './browser-check.mjs';
 const root=fileURLToPath(new URL('..',import.meta.url));
 const require=createRequire(new URL('../frontend/package.json',import.meta.url));
 const {createServer}=require('vite');
+const scratch=path.join(homedir(),'AppData','Local','hermes','cache','scratch');
+await mkdir(scratch,{recursive:true});
+for(const key of ['TMPDIR','TEMP','TMP'])process.env[key]=scratch;
+const output=path.join(scratch,'journey-packing-browser');
+const chrome=process.env.SCMU_TEST_BROWSER||(existsSync('/snap/bin/chromium')?'/snap/bin/chromium':'C:/Program Files/Google/Chrome/Application/chrome.exe');
 process.chdir(path.join(root,'frontend'));
 // Real components/CSS; mutations below affect only in-memory fixtures, never the live database.
 const entry=`import React from 'react';
@@ -16,7 +23,7 @@ import {LanguageProvider} from '/src/i18n/LanguageContext.jsx';
 import {AuthProvider} from '/src/context/AuthContext.jsx';
 import JourneyDetail from '/src/pages/Shipments/JourneyDetail.jsx';
 import JourneyPackingOverview from '/src/pages/Shipments/JourneyPackingOverview.jsx';
-import api from '/src/api/client.js';
+
 import '/src/index.css';
 import '/src/styles/workspace.css';
 const containers=Array.from({length:6},(_,i)=>({id:'c'+i,number:'FIXTURE-C'+i,seal:'SEAL-'+i,size:'20'}));
@@ -26,6 +33,8 @@ const rows=containers.map((c,i)=>({...c,key:'a:'+c.number,quantity:null,unit:nul
 const packing={number:'RPL-FIXTURE',title:'PACKING LIST SCMU',vesselName:'TANTO FIXTURE',voyageNumber:'1',containerCount:6,selection:[{id:'a',version:1}],records:[{billId:'a',billNumber:bill.billNumber,rows}],groups:[{key:'a',recipient:'TOKO UTAMA',billNumbers:[bill.billNumber],rows}],warnings:[],fingerprint:'fixture'};
 const linkFile={id:'support',ref:'support',source:'JOURNEY',category:'SUPPORTING',originalName:'SURAT-KUASA.pdf',endpoint:'/journeys/j/files/support',billIds:['a'],billNumbers:['BL-FIXTURE']};
 let fileVersion=1,deleted=false;const fixtureWrites=[];
+const api=globalThis.__packingApi={};
+localStorage.setItem('scmu_user',JSON.stringify({id:'fixture-user',role:'SUPER_ADMIN'}));
 const shippingFile={id:'manifest',category:'MANIFEST',originalName:'MANIFEST-SHIPPING.pdf',endpoint:'/journeys/j/files/manifest',billIds:['a'],billNumbers:['BL-FIXTURE']};
 api.get=async url=>({data:url.startsWith('/journeys?')?{data:[{...journey,packing:{billCount:1,outputStatus:'CHANGED'}}],total:1,page:1}:url==='/journeys/j'?journey:url==='/bl-register/a'?bill:url==='/bl-register/a/files'?{data:[{id:'original',category:'FINAL',originalName:'BL-ORIGINAL.pdf'}]}:url==='/journeys/j/files'?{version:fileVersion,data:[shippingFile,...(deleted?[]:[linkFile]),{...shippingFile,id:'historical',category:'CUSTOM_OLD',originalName:'HISTORICAL-ONLY.pdf'}]}:{data:[],total:0}});
 api.post=async url=>{if(url==='/operations/voyage-packing/preview')return {data:packing};throw Error('Fixture forbids writes: '+url);};
@@ -33,7 +42,8 @@ api.put=async(url,body)=>{if(url!=='/journeys/j/files/support/link')throw Error(
 api.delete=async(url,options)=>{if(url!=='/journeys/j/files/support'||linkFile.billIds.length||!options.data.reason.trim())throw Error('Invalid fixture deletion');fixtureWrites.push({url,body:options.data});deleted=true;fileVersion++;return {data:{removed:true}};};
 const params=new URLSearchParams(location.search),english=params.get('language')==='en';
 const overview=params.get('overview')==='1';
-createRoot(document.getElementById('root')).render(<LanguageProvider initialLanguage={english?'en':'id'}><MemoryRouter initialEntries={[overview?'/packing-lists':'/shipments/j?tab=summary']}><AuthProvider><main style={{padding:24,minWidth:0}}><Routes><Route path='/shipments/:id' element={<JourneyDetail/>}/><Route path='/packing-lists' element={<JourneyPackingOverview/>}/></Routes></main></AuthProvider></MemoryRouter></LanguageProvider>);
+document.body.dataset.appTheme='light';
+createRoot(document.getElementById('root')).render(<LanguageProvider initialLanguage={english?'en':'id'}><MemoryRouter initialEntries={[overview?'/packing-lists':'/shipments/j?tab=bills']}><AuthProvider><main className="app-workspace" style={{padding:24,minWidth:0}}><Routes><Route path='/shipments/:id' element={<JourneyDetail/>}/><Route path='/packing-lists' element={<JourneyPackingOverview/>}/></Routes></main></AuthProvider></MemoryRouter></LanguageProvider>);
 const wait=async fn=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,50));}throw Error('Timed out waiting for UI');};
 const button=label=>[...document.querySelectorAll('button')].find(e=>e.textContent.trim()===label);
 const click=label=>{const e=button(label);if(!e||e.disabled)throw Error('Missing or disabled '+label);e.click();};
@@ -47,20 +57,27 @@ const checks=[],check=(ok,message)=>{if(!ok)throw Error(message);checks.push(mes
  }else{
  await wait(()=>document.querySelector('[data-journey-bill-actions]'));
  const actions=document.querySelector('[data-journey-bill-actions]'),buttons=[...actions.querySelectorAll('button')];
- check(buttons.length===3,'three actions above B/L table');
- const createLabel=english?'Create Shipment Packing List':'Buat Packing List Pengiriman';
- check(buttons[1].textContent.trim()===createLabel,'packing button immediately after upload');
+ check(buttons.length===3,'exactly three vessel toolbar actions');
+ check(buttons[0].textContent.trim()===(english?'Add B/L':'Tambah B/L'),'B/L entry is first');
+ const createLabel=english?'Create vessel Packing List':'Buat Packing List kapal';
+ check(buttons[1].textContent.trim()===createLabel,'packing remains separate from B/L entry');
+ check(buttons[2].textContent.trim()===(english?'Cost recap':'Rekapan biaya'),'shared cost preview is third');
+ const colors=buttons.map(b=>getComputedStyle(b).backgroundColor.match(/[0-9.]+/g)?.map(Number));
+ check(colors[0]?.[2]>colors[0]?.[0]&&colors[0][2]>colors[0][1],'Add B/L is blue');
+ check(colors[1]?.[0]>colors[1]?.[1]&&colors[1][1]>colors[1][2],'vessel Packing List is orange');
+ check(colors[2]?.[0]>colors[2]?.[2]&&colors[2][1]>colors[2][2]&&colors[2][1]>colors[1][1],'shared cost recap is yellow');
+ check(!document.querySelector('[data-column="billRecap"]')&&!button('Rekapan B/L'),'retired per-row B/L recap is absent');
  check(actions.getBoundingClientRect().bottom<=document.querySelector('[data-journey-detail] table').getBoundingClientRect().top,'actions above B/L table');
- if(innerWidth>1000)check(Math.abs(buttons[0].getBoundingClientRect().top-buttons[1].getBoundingClientRect().top)<2,'upload and packing share desktop action row');
+ if(innerWidth>1000)check(buttons.every(b=>Math.abs(buttons[0].getBoundingClientRect().top-b.getBoundingClientRect().top)<2),'three actions share desktop row');
  check(!document.querySelector('[data-shipment-packing]'),'no old recap card');
  check(!/Lampiran tersimpan|Lihat hasil dan riwayat rekap pengiriman|OLD-RECAP/.test(document.body.textContent),'no saved attachments or recap results/history section');
  check(document.documentElement.scrollWidth<=innerWidth+1,'no horizontal page overflow');
  click(english?'View B/L files':'Lihat file B/L');await wait(()=>document.querySelector('[data-original-bill-files]')?.textContent.includes('BL-ORIGINAL.pdf'));
  check(!document.querySelector('[data-original-bill-files] input[type=file]'),'B/L originals are retrieval-only at shipment level');
  click(english?'Close':'Tutup');await wait(()=>!document.querySelector('[data-original-bill-files]'));
- click(english?'Shipment documents':'Dokumen pengiriman');await wait(()=>document.querySelector('[data-shipping-files]')?.textContent.includes('MANIFEST-SHIPPING.pdf'));
+ click(english?'Vessel documents':'Dokumen kapal');await wait(()=>document.querySelector('[data-shipping-files]')?.textContent.includes('MANIFEST-SHIPPING.pdf'));
  check(!document.querySelector('[role=dialog]'),'shipment documents render inline as a tab');
- check([...document.querySelectorAll('[role=tab]')].length===4,'four shipment tabs');
+ check([...document.querySelectorAll('[role=tab]')].length===5,'five scoped vessel tabs');
  check(![...document.querySelectorAll('.bl-header-actions button')].some(b=>b.textContent.trim()===(english?'Shipment documents':'Dokumen pengiriman')),'no duplicate documents header button');
  check(document.documentElement.scrollWidth<=innerWidth+1,'documents tab has no horizontal overflow');
  check(document.querySelector('[data-shipping-files] table'),'shipment documents use a real table');
@@ -105,7 +122,7 @@ const checks=[],check=(ok,message)=>{if(!ok)throw Error(message);checks.push(mes
  const reason=document.querySelector('#shipment-document-delete textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(reason,'Salah unggah');reason.dispatchEvent(new Event('input',{bubbles:true}));
  await wait(()=>!document.querySelector('[role=dialog] button[type=submit]').disabled);click(english?'Confirm document deletion':'Konfirmasi hapus dokumen');
  await wait(()=>!document.querySelector('[role=dialog]'));check(fixtureWrites.length===2&&!document.querySelector('[data-shipping-files] tbody').textContent.includes('SURAT-KUASA.pdf'),'delete removes row with one fixture write');
- click(english?'Summary & B/Ls':'Ringkasan & B/L');await wait(()=>document.querySelector('[data-journey-bill-actions]'));
+ click(english?'B/L list':'Daftar B/L');await wait(()=>document.querySelector('[data-journey-bill-actions]'));
  click(createLabel);
  }
  await wait(()=>document.querySelector('[data-stage=PREVIEW]'));
@@ -126,13 +143,12 @@ const checks=[],check=(ok,message)=>{if(!ok)throw Error(message);checks.push(mes
  click(english?'Preview recap':'Pratinjau rekap');await wait(()=>document.querySelector('[data-stage=PREVIEW]'));
  document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:true,checks}));
 }catch(error){document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:false,checks,error:error.message}));}})();`;
-const fixtureId=path.join(root,'frontend','__journey-packing-check.jsx');
-const server=await createServer({root:path.join(root,'frontend'),plugins:[{name:'journey-packing-browser-fixture',resolveId(id){if(id==='/__journey-packing-check.jsx')return fixtureId;},load(id){if(id===fixtureId)return entry;},configureServer(server){server.middlewares.use(async(req,res,next)=>{if(!req.url.startsWith('/__journey-packing-check.html'))return next();res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__journey-packing-check.jsx"></script></body></html>'));});}}],server:{host:'127.0.0.1',port:0,hmr:false}});
-const output=path.join(process.env.TMPDIR||path.join(root,'.demo'),'journey-packing-browser');
+const fixtureId=path.join(root,'frontend','__journey-packing-check.jsx').replaceAll('\\','/');
+const server=await createServer({configFile:false,envFile:false,esbuild:{jsx:'automatic'},cacheDir:path.join(output,'vite-cache'),root:path.join(root,'frontend'),plugins:[{name:'journey-packing-browser-fixture',enforce:'pre',resolveId(id){if(/(?:^|\/)api\/client(?:\.js)?$/.test(id.replaceAll('\\','/')))return '\0packing-api';if(id==='/__journey-packing-check.jsx')return fixtureId;},load(id){if(id==='\0packing-api')return 'export default new Proxy({}, {get:(_, key)=>(...args)=>globalThis.__packingApi[key](...args)});';if(id.replaceAll('\\','/')===fixtureId)return entry;},configureServer(server){server.middlewares.use(async(req,res,next)=>{if(/^\/(?:api|uploads)(?:[/?]|$)/.test(req.url)){res.statusCode=403;res.end('Fixture forbids live requests');return;}if(!req.url.startsWith('/__journey-packing-check.html'))return next();res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:");res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__journey-packing-check.jsx"></script></body></html>'));});}}],server:{host:'127.0.0.1',port:0,hmr:false}});
 await mkdir(output,{recursive:true});await server.listen();
 try{
- for(const [width,language,overview] of [[1440,'id',false],[390,'id',false],[1440,'en',false],[1440,'id',true],[390,'id',true],[1440,'en',true]]){
-  const result=await checkPage({chrome:process.env.SCMU_TEST_BROWSER||'/snap/bin/chromium',output,width,height:1000,url:'http://127.0.0.1:'+server.httpServer.address().port+'/__journey-packing-check.html?language='+language+'&overview='+(overview?'1':'0'),screenshot:path.join(output,language+'-'+width+'-'+overview+'.png')});
+ for(const language of ['id','en'])for(const width of [1440,390])for(const overview of [false,true]){
+  const result=await checkPage({chrome,output,width,height:1000,url:'http://127.0.0.1:'+server.httpServer.address().port+'/__journey-packing-check.html?language='+language+'&overview='+(overview?'1':'0'),screenshot:path.join(output,language+'-'+width+'-'+overview+'.png')});
   assert(result.ok,language+' '+width+': '+result.error);console.log('PASS '+language+' '+width+': '+result.checks.join('; '));
  }
 }finally{await server.close();}

@@ -87,33 +87,57 @@ function normalizeOperational(input, bill) {
   };
 }
 
+// Read projection must never be persisted: journey dates are not B/L evidence.
+function persistedOperationalOf(bill){
+  const saved=bill.registerData?.operational||{},defaults=defaultOperational();
+  const result=json({...defaults,...saved,packing:{...defaults.packing,...saved.packing},unloading:{...defaults.unloading,...saved.unloading}});
+  if(!Object.prototype.hasOwnProperty.call(saved,'deadlines'))delete result.deadlines;
+  delete result.deadlineScope;delete result.legacyDeadlines;
+  return result;
+}
+function effectiveSchedule(bill){
+  const operational=operationalOf(bill),linked=operational.deadlineScope==='JOURNEY',iso=value=>value?new Date(value).toISOString():null;
+  return {...operational.deadlines,departureDate:iso(linked?bill.journey?.departureDate:bill.registerData?.register?.departureDate),arrivalDate:linked?operational.deadlines.etaDate:iso(bill.registerData?.register?.arrivalDate),deadlineScope:operational.deadlineScope,journeyVersion:linked?bill.journey?.version??null:null};
+}
 function operationalOf(bill) {
-  return { ...defaultOperational(), ...(bill.registerData?.operational || {}), packing: { ...defaultOperational().packing, ...(bill.registerData?.operational?.packing || {}) }, deadlines: { ...defaultOperational().deadlines, ...(bill.registerData?.operational?.deadlines || {}) }, unloading: { ...defaultOperational().unloading, ...(bill.registerData?.operational?.unloading || {}) } };
+  const linked=Boolean(bill.journeyId||bill.journey?.id),legacy=bill.registerData?.operational?.deadlines;
+  return { ...defaultOperational(), ...(bill.registerData?.operational || {}), packing: { ...defaultOperational().packing, ...(bill.registerData?.operational?.packing || {}) }, deadlines: linked?require('./journeys').deadlineDates(bill.journey||{}):{ ...defaultOperational().deadlines, ...(legacy || {}) }, deadlineScope:linked?'JOURNEY':'BL',...(linked?{legacyDeadlines:legacy==null?null:json(legacy)}:{}), unloading: { ...defaultOperational().unloading, ...(bill.registerData?.operational?.unloading || {}) } };
+}
+function deadlineEcho(input,expected){
+  if(!input||typeof input!=='object'||Array.isArray(input))return false;
+  const equivalent=value=>{if(value==null||value==='')return null;const parsed=new Date(value);return Number.isFinite(parsed.getTime())?parsed.toISOString():value;};
+  return Object.keys(defaultOperational().deadlines).every(k=>equivalent(input[k])===equivalent(expected?.[k]));
 }
 
 function presentCost(row) {
-  return { ...row, estimatedAmount: row.estimatedAmount.toFixed(2), actualAmount: row.actualAmount?.toFixed(2) || null, vendorName: row.vendor?.name || null, line: row.tariffSnapshot?.line || null, evidenceFileId: row.tariffSnapshot?.evidenceFileId || null };
+  const snapshot=row.tariffSnapshot||{},line=snapshot.line||null,recorded=row.status==='APPROVED',pending=!recorded,missingActual=recorded&&row.actualAmount==null;
+  const component={expenseComponent:snapshot.expenseComponent||null,economicPurpose:snapshot.economicPurpose||null};
+  return { ...row, ...component, estimatedAmount: row.estimatedAmount.toFixed(2), actualAmount: row.actualAmount?.toFixed(2) || null, vendorName: row.vendor?.name || null, source:snapshot.source||'MANUAL',workId:snapshot.workId||null,bonrateNumber:snapshot.bonrateNumber||null,truckingType:snapshot.truckingType||null,driverId:snapshot.driverId||null,driverName:snapshot.driverName||null,containerNumber:snapshot.containerNumber||null,containerNumbers:snapshot.containerNumbers||null,containers:snapshot.containers||null,rateType:snapshot.rateType||null,quantity:line?.quantity??null,unit:line?.unit??null,unitPrice:line?.unitPrice??null,totalAmount:recorded?row.actualAmount?.toFixed(2)||null:null,statusLabel:pending?'Menunggu persetujuan lama':snapshot.approvalPolicy==='NONE'?'Tercatat':'Disetujui (riwayat)',pricingStatus:pending?'LEGACY_PENDING':missingActual?'UNPRICED':'PRICED',pricingReason:pending?'LEGACY_APPROVAL_PENDING':missingActual?'MISSING_ACTUAL_AMOUNT':null,line,evidenceFileId:snapshot.evidenceFileId||null };
 }
 
 async function get(tx, id) {
   const bill = await require('./blRegister').get(tx, id);
   const operational = operationalOf(bill);
-  const costs = await tx.jobCharge.findMany({ where: { jobId: bill.jobId, kind: 'COST', tariffSnapshot: { path: ['billId'], equals: id } }, include: { vendor: { select: { id: true, name: true } } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
-  return { operational, costs: costs.map(presentCost) };
+  return { operational, ...await require('./blOperationalCosts').readBill(tx,bill),version:bill.version };
 }
 
 async function update(tx, user, id, body) {
   const bill = await require('./blRegister').get(tx, id);
   await sea.getBill(tx, bill.jobId, id, body.version);
-  const operational = normalizeOperational(body.operational, bill);
-  const before = operationalOf(bill);
+  const before = operationalOf(bill),linked=before.deadlineScope==='JOURNEY';
+  if(linked){
+    const parent=bill.journey||await tx.shippingJourney.findUnique({where:{id:bill.journeyId}});fail(parent,'Pengiriman tidak ditemukan.',409);require('./journeys').mutable(parent);
+    fail(body.operational?.deadlines===undefined||deadlineEcho(body.operational.deadlines,before.deadlines)||deadlineEcho(body.operational.deadlines,bill.registerData?.operational?.deadlines),'Batas waktu B/L ini dikelola pada pengiriman kapal.',409);
+  }
+  const operational = normalizeOperational(linked?{...body.operational,deadlines:{}}:body.operational, bill);
+  if(linked){if(Object.prototype.hasOwnProperty.call(bill.registerData?.operational||{},'deadlines'))operational.deadlines=json(bill.registerData.operational.deadlines);else delete operational.deadlines;}
   const recap=require('./packingRecap');
   if(bill.registerData?.internalRecap?.valid&&recap.fingerprint(bill)!==recap.fingerprint({...bill,registerData:{...bill.registerData,operational}}))await recap.invalidateShared(tx,user,bill);
-  if (JSON.stringify([before.packing.status,before.packing.groups,before.packing.sourceFileIds,before.deadlines]) !== JSON.stringify([operational.packing.status,operational.packing.groups,operational.packing.sourceFileIds,operational.deadlines])) operational.packing.headerStatus = 'DRAFT';
+  if (JSON.stringify([before.packing.status,before.packing.groups,before.packing.sourceFileIds,before.deadlines]) !== JSON.stringify([operational.packing.status,operational.packing.groups,operational.packing.sourceFileIds,linked?before.deadlines:operational.deadlines])) operational.packing.headerStatus = 'DRAFT';
   const registerData = { ...(bill.registerData || {}), workflowVersion:2, operational: json(operational) };
   await tx.seaBill.update({ where: { id }, data: { registerData, version: { increment: 1 } } });
   await audit(tx, user, 'BL_OPERATIONAL_WORKSPACE_UPDATED', 'JobOrder', bill.jobId, { seaBillId: id, operational });
-  return { operational, version: bill.version + 1 };
+  return { operational:operationalOf({...bill,registerData}), version: bill.version + 1 };
 }
 
 async function createCost(tx, user, id, body, context = {}) {
@@ -126,14 +150,16 @@ async function createCost(tx, user, id, body, context = {}) {
   const fields = await costFields(tx, bill.jobId, { costSource: body.costSource, costCategory: body.costCategory, vendorId: body.vendorId || null });
   const evidenceFileId = optionalText(body.evidenceFileId, 'Evidence file', 100);
   fail(!evidenceFileId || bill.files.some(file => file.id === evidenceFileId), 'Select an attached evidence file');
-  const line = { description: text(body.description, 'Description', 300), quantity: quantity.toFixed(4), unit: text(body.unit || 'JOB', 'Unit', 30), unitPrice: unitPrice.toFixed(2), amount: amount.toFixed(2), vatIncluded: Boolean(body.vatIncluded), vatRate: optionalText(body.vatRate, 'VAT rate', 20), pph23Applicable: Boolean(body.pph23Applicable) };
+  const line = { description: text(body.description, 'Description', 300), quantity: quantity.toFixed(4), unit: text(body.unit || 'JOB', 'Unit', 30), unitPrice: unitPrice.toFixed(2), amount: amount.toFixed(2), vatIncluded: false, vatRate: null, pph23Applicable: false };
   const operatingCostType = await operatingCostTypeSnapshot(tx, body);
-  const snapshot = json({ billId: id, type: 'OPERATIONAL_COST', line, evidenceFileId, currency: 'IDR', ...(operatingCostType ? { operatingCostType } : {}), ...(context.driverBonId?{driverBonId:context.driverBonId}: {}),...(context.driverRateSnapshot?{driverRateSnapshot:context.driverRateSnapshot}:{}) });
-  const charge = await tx.jobCharge.create({ data: { jobId: bill.jobId, shipmentId: null, kind: 'COST', status: 'PROPOSED', ...(context.driverBonId?{tariffKey:'BONRATE:'+context.driverBonId}:{}), ...fields, description: line.description, estimatedAmount: amount, tariffSnapshot: snapshot, notes: optionalText(body.notes, 'Cost notes', 2000), createdById: user.id } });
-  const approval = await require('./director').submit(tx, user, 'CHARGE_APPROVE', charge.id, { actualAmount: amount.toFixed(2) }, 'Operational cost recorded from the B/L workspace.');
+  const expenseComponent=body.expenseComponent==null||body.expenseComponent===''?null:body.expenseComponent;
+  fail(expenseComponent===null||['STAFF_MEALS','DRIVER_MEALS','KP3','QUARANTINE','EXTERNAL_VEHICLE','FORKLIFT','ESCORT','OTHER'].includes(expenseComponent),'Pilih komponen biaya tambahan yang valid.');
+  const snapshot = json({ billId: id, type: 'OPERATIONAL_COST', source:context.driverBonId?'BONRATE':'MANUAL',approvalPolicy:'NONE', line, evidenceFileId, currency: 'IDR', ...(expenseComponent?{expenseComponent}:{}), ...(operatingCostType ? { operatingCostType } : {}), ...(context.driverBonId?{driverBonId:context.driverBonId}: {}),...(context.driverRateSnapshot?{driverRateSnapshot:context.driverRateSnapshot}:{}) });
+  const charge = await tx.jobCharge.create({ data: { jobId: bill.jobId, shipmentId: null, kind: 'COST', status: 'APPROVED', actualAmount:amount, ...(context.driverBonId?{tariffKey:'BONRATE:'+context.driverBonId}:{}), ...fields, description: line.description, estimatedAmount: amount, tariffSnapshot: snapshot, notes: optionalText(body.notes, 'Cost notes', 2000), createdById: user.id } });
+  const approval = null;
   await tx.seaBill.update({ where: { id }, data: { version: { increment: 1 } } });
-  await audit(tx, user, 'BL_OPERATIONAL_COST_PROPOSED', 'JobOrder', bill.jobId, { seaBillId: id, chargeId: charge.id, snapshot });
+  await audit(tx, user, 'BL_OPERATIONAL_COST_RECORDED', 'JobOrder', bill.jobId, { seaBillId: id, chargeId: charge.id, snapshot });
   return { charge: presentCost({ ...charge, vendor: fields.vendorId ? await tx.company.findUnique({ where: { id: fields.vendorId }, select: { id: true, name: true } }) : null }), approval, version: bill.version + 1 };
 }
 
-module.exports = { defaultOperational, normalizeOperational, packingGroup, operationalOf, get, update, createCost };
+module.exports = { defaultOperational, normalizeOperational, packingGroup, persistedOperationalOf, effectiveSchedule, operationalOf, presentCost, get, update, createCost };

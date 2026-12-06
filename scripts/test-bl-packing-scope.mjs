@@ -14,7 +14,7 @@ ReactDOM.createPortal=children=>children;
 globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener:()=>{},removeEventListener:()=>{}};
 globalThis.localStorage={getItem:()=>null,setItem:()=>{}};
 globalThis.window={localStorage,location:{href:'http://localhost'},addEventListener:()=>{},removeEventListener:()=>{}};
-const server=await createServer({root:fileURLToPath(new URL('../frontend',import.meta.url)),server:{middlewareMode:true,hmr:false},appType:'custom'});
+const server=await createServer({envFile:false,root:fileURLToPath(new URL('../frontend',import.meta.url)),server:{middlewareMode:true,hmr:false},appType:'custom'});
 let mounted;
 try{
  const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
@@ -122,7 +122,7 @@ try{
  await mount(Documents,{bill:documentBill,owner:'PACKING'});
  assert.deepEqual(mounted.root.findByType(DataTable).props.rows.map(row=>row.id),['shared']);
  assert(htmlText().includes('Dokumen bersama'),'Known shared scope survives partial response');
- assert(htmlText().includes('Referensi rekap kapal'),'Known voyage scope stays outside selectable table');
+ assert(!htmlText().includes('Referensi rekap kapal'),'Voyage recap has no retired history trigger');
  api.get=async()=>({data:{files:[]}});
  await mount(Documents,{bill:documentBill,owner:'PACKING'});
  assert.deepEqual(mounted.root.findByType(DataTable).props.rows,[],'Authoritative empty response must not resurrect removed attachments');

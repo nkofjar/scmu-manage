@@ -14,6 +14,8 @@ router.get('/dashboard',route(async(req,res)=>res.json(await transaction(tx=>req
 router.get('/driver-options',route(async(req,res)=>res.json(await require('../services/driverIdentity').options(prisma))));
 router.get('/:id',route(async(req,res)=>res.json(service.present(await service.get(prisma,req.params.id)))));
 router.put('/:id',route(async(req,res)=>res.json(await transaction(tx=>service.save(tx,req.user,req.params.id,req.body)))));
+router.get('/:id/deadlines',route(async(req,res)=>res.json(await service.deadlines(prisma,req.params.id))));
+router.put('/:id/deadlines',route(async(req,res)=>res.json(await transaction(tx=>service.saveDeadlines(tx,req.user,req.params.id,req.body)))));
 router.get('/:id/files',route(async(req,res)=>res.json(await service.documents(prisma,req.params.id))));
 router.post('/:id/files/:fileId/link',route(async(req,res)=>res.json(await transaction(tx=>service.linkFile(tx,req.user,req.params.id,req.params.fileId,req.body)))));
 router.put('/:id/files/:fileId/link',route(async(req,res)=>res.json(await transaction(tx=>service.setFileLinks(tx,req.user,req.params.id,req.params.fileId,req.body)))));
@@ -24,28 +26,27 @@ router.post('/:id/driver-operations/evidence',require('../middleware/rateLimiter
 router.get('/:id/files/:fileId',route(async(req,res)=>{const row=await service.get(prisma,req.params.id),file=row.files.find(f=>f.id===req.params.fileId);fail(file,'File tidak ditemukan pada pengiriman ini.',404);await new Promise((resolve,reject)=>res.download(files.filePath(file.filename),file.originalName,e=>e?reject(e):resolve()));}));
 router.delete('/:id/files/:fileId',route(async(req,res)=>{const result=await transaction(tx=>service.removeFile(tx,req.user,req.params.id,req.params.fileId,req.body));const cleanup=await require('../services/documentFilePurge').purge(result.filename);res.json({removed:true,version:result.version,...cleanup});}));
 router.get('/:id/costs',route(async(req,res)=>res.json(await service.costs(prisma,req.params.id))));
-router.post('/:id/driver-bons/estimate',route(async(req,res)=>res.json(await transaction(async tx=>{const row=await service.get(tx,req.params.id);service.mutable(row,req.body.version);return require('../services/driverTariffs').estimate(tx,req.body.bon,service.virtualBill(row));}))));
-router.post('/:id/operational-costs',route(async(req,res)=>res.status(201).json(await transaction(tx=>service.createCost(tx,req.user,req.params.id,req.body)))));
-router.post('/:id/driver-bons',route(async(req,res)=>res.status(201).json(await transaction(tx=>service.saveBon(tx,req.user,req.params.id,null,req.body)))));
-router.put('/:id/driver-bons/:bonId',route(async(req,res)=>res.json(await transaction(tx=>service.saveBon(tx,req.user,req.params.id,req.params.bonId,req.body)))));
-router.post('/:id/driver-bons/:bonId/cost',route(async(req,res)=>res.status(201).json(await transaction(tx=>service.bonCost(tx,req.user,req.params.id,req.params.bonId,req.body)))));
+router.get('/:id/shared-cost-recap',route(async(req,res)=>res.set('Cache-Control','private, no-store').json(await transaction(tx=>require('../services/journeySharedCostRecap').read(tx,req.params.id)))));
+router.get('/:id/shared-cost-recap.pdf',route(async(req,res)=>{const report=require('../services/journeySharedCostRecap'),data=await transaction(tx=>report.read(tx,req.params.id));res.type('application/pdf').attachment('rekapan-biaya-bersama.pdf').set('Cache-Control','private, no-store').send(await report.pdf(data));}));
+router.post('/:id/driver-bons/estimate',route(async()=>{fail(false,'Catatan bon lama hanya dapat dibaca. Gunakan Bonrate setelah pengantaran.',410);}));
+
+router.post('/:id/driver-bons',route(async()=>{fail(false,'Catatan bon lama hanya dapat dibaca. Gunakan Bonrate setelah pengantaran.',410);}));
+router.put('/:id/driver-bons/:bonId',route(async()=>{fail(false,'Catatan bon lama hanya dapat dibaca. Gunakan Bonrate setelah pengantaran.',410);}));
+
 const dispatch=require('../services/driverDispatch');
-router.post('/:id/driver-operations/works/:workId/dispatch',route(async(req,res)=>res.status(201).json(await transaction(tx=>dispatch.issueJourney(tx,req.user,req.params.id,req.params.workId,req.body)))));
+router.post('/:id/driver-operations/works/:workId/print',route(async(req,res)=>{const result=await dispatch.printJourney(prisma,req.user,req.params.id,req.params.workId,req.body);res.type('application/pdf').attachment(result.filename).set('Cache-Control','private, no-store').send(result.bytes);}));
+router.post('/:id/driver-operations/works/:workId/dispatch',route(async()=>{fail(false,'Penerbitan dokumen lama telah dinonaktifkan. Gunakan cetak Bonrate.',410);}));
 router.get('/:id/driver-operations/works/:workId/dispatches',route(async(req,res)=>res.json(await transaction(tx=>dispatch.listJourney(tx,req.params.id,req.params.workId)))));
 router.get('/:id/driver-operations/works/:workId/dispatches/:dispatchId/pdf',route(async(req,res)=>{const snapshot=await transaction(tx=>dispatch.getJourney(tx,req.params.id,req.params.workId,req.params.dispatchId));res.type('application/pdf').attachment(snapshot.number+'.pdf').set('Cache-Control','private, no-store').send(dispatch.pdf(snapshot));}));
+router.post('/:id/driver-operations/wages/preview',route(async(req,res)=>res.json(await transaction(tx=>require('../services/bonratePricing').previewJourney(tx,req.user,req.params.id,req.body)))));
 router.get('/:id/driver-operations',route(async(req,res)=>res.json(await transaction(tx=>operations.list(tx,req.params.id)))));
-router.get('/:id/driver-operations/payments',route(async(req,res)=>res.json(await operations.paymentRequests(prisma,req.params.id))));
-router.post('/:id/driver-operations/budgets',route(async(req,res)=>res.json(await transaction(tx=>operations.setBudget(tx,req.user,req.params.id,req.body)))));
+
 router.post('/:id/driver-operations/works',route(async(req,res)=>res.status(201).json(await transaction(tx=>operations.saveWork(tx,req.user,req.params.id,null,req.body)))));
 router.put('/:id/driver-operations/works/:workId',route(async(req,res)=>res.json(await transaction(tx=>operations.saveWork(tx,req.user,req.params.id,req.params.workId,req.body)))));
 router.post('/:id/driver-operations/works/:workId/status',route(async(req,res)=>res.json(await transaction(tx=>operations.transition(tx,req.user,req.params.id,req.params.workId,req.body)))));
-router.post('/:id/driver-operations/quota-requests',route(async(req,res)=>res.status(201).json(await transaction(tx=>operations.quotaRequest(tx,req.user,req.params.id,req.body)))));
-router.post('/:id/driver-operations/legacy-review',route(async(req,res)=>res.json(await transaction(tx=>operations.reviewLegacy(tx,req.user,req.params.id,req.body)))));
-router.post('/:id/driver-operations/wages/estimate',route(async(req,res)=>res.json(await transaction(tx=>operations.wageEstimate(tx,req.params.id,req.body)))));
-router.post('/:id/driver-operations/wages',route(async(req,res)=>res.status(201).json(await transaction(tx=>operations.createWage(tx,req.user,req.params.id,req.body)))));
-router.post('/:id/driver-operations/wages/:recapId/void',route(async(req,res)=>res.json(await transaction(tx=>operations.voidWage(tx,req.user,req.params.id,req.params.recapId,req.body)))));
-router.post('/:id/driver-operations/wages/:recapId/payment-request',route(async(req,res)=>res.status(201).json(await transaction(tx=>operations.paymentRequest(tx,req.user,req.params.id,req.params.recapId,req.body)))));
-router.post('/:id/driver-operations/wages/:recapId/payments',route(async(req,res)=>res.status(201).json(await transaction(tx=>operations.recordWagePayment(tx,req.user,req.params.id,req.params.recapId,req.body)))));
+
+router.get('/:id/purge-context',route(async(req,res)=>res.json(await transaction(tx=>require('../services/shipmentPurge').context(tx,req.user,req.params.id)))));
+router.delete('/:id/permanent',route(async(req,res)=>res.json(await transaction(tx=>require('../services/shipmentPurge').remove(tx,req.user,req.params.id,req.body)))));
 router.get('/:id/lifecycle',route(async(req,res)=>res.json(await transaction(tx=>lifecycle.context(tx,req.user,req.params.id)))));
 router.post('/:id/archive',route(async(req,res)=>res.json(await transaction(tx=>lifecycle.archive(tx,req.user,req.params.id,req.body)))));
 router.delete('/:id',route(async(req,res)=>res.json(await transaction(tx=>lifecycle.remove(tx,req.user,req.params.id,req.body)))));

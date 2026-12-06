@@ -1,15 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Prisma } = require('@prisma/client');
-const { quotationItems, quotationTotals, financials, alerts, closeJob, decimal } = require('../src/services/jpt');
-
-test('quotation money keeps decimal precision and rejects invalid and excessive totals', () => {
-  const items = quotationItems([{ description: 'Cargo', quantity: 3, sellRate: '33.35', buyRate: '20.00' }]);
-  assert.deepEqual(quotationTotals({ items }), { revenue: '100.05', estimatedCost: '60.00', estimatedProfit: '40.05', marginPercent: '40.03' });
+const { financials, decimal } = require('../src/services/jpt');
+test('decimal validation retains historical precision and rejects invalid amounts', () => {
+  assert.equal(decimal('100.05').toFixed(2), '100.05');
   for (const value of ['NaN', Infinity, '-1', '1.001', '', null]) assert.throws(() => decimal(value));
-  assert.throws(() => quotationItems([{ description: 'Too much', quantity: 1000000, sellRate: 999999999999 }]));
 });
-
 test('job margin excludes tax, rejected charges and unpaid estimates from actual cost', () => {
   const job = { charges: [
     { kind: 'REVENUE', status: 'APPROVED', estimatedAmount: '100.05', actualAmount: '100.05', invoiceItem: { id: 'item' } },
@@ -20,25 +15,19 @@ test('job margin excludes tax, rejected charges and unpaid estimates from actual
   assert.deepEqual(financials(job), { revenue: '100.05', estimatedCost: '65.00', approvedCost: '60.00', estimatedProfit: '35.05', grossProfit: '40.05', billed: '100.05', receivable: '61.00', payable: '40.00', internalCost: '0.00', vendorCost: '60.00', internalExpensePaid: '0.00', internalOutstanding: '0.00', unbilled: '0.00' });
 });
 
-test('alerts use real deadlines, required document state and invoice balance', () => {
-  const past = new Date('2026-01-01'); const now = new Date('2026-02-01');
-  const job = { status: 'IN_PROGRESS', shipments: [{ status: 'IN_TRANSIT', expectedDelivery: past, freeUntil: past, containerNumber: 'TEST' }], documents: [{ required: true, status: 'UPLOADED', expiresAt: past }], charges: [{ status: 'PROPOSED' }], invoices: [{ status: 'APPROVED', totalAmount: 100, dueDate: past, payments: [{ amount: 100 }] }] };
-  assert.deepEqual(alerts(job, now).map(row => row.type), ['LATE_SHIPMENT', 'CONTAINER_OVERDUE', 'DOCUMENT_REQUIRED', 'DOCUMENT_EXPIRED', 'APPROVAL_REQUIRED']);
-  assert.deepEqual(alerts({ ...job, status: 'CLOSED' }, now), []);
-});
 
-test('closing requires delivery, verified documents, returned containers and settled balances', async () => {
-  const job = { id: 'job', status: 'DELIVERED', shipments: [], documents: [], charges: [], invoices: [], payments: [], operations: [] };
-  const tx = { jobOrder: { update: async () => ({ status: 'CLOSED' }) } };
-  assert.equal((await closeJob(tx, job)).status, 'CLOSED');
+test('historical settlement guard preserves invoice/payment and internal expense invariants without job closure writes', () => {
+  const guard = require('../src/services/financialSettlement').requireSettledFinancials;
+  const job = {charges:[], invoices:[], payments:[]};
+  assert.doesNotThrow(() => guard(job));
   for (const changes of [
-    { status: 'IN_PROGRESS' },
-    { documents: [{ required: true, status: 'UPLOADED' }] },
-    { documents: [{ required: true, status: 'VERIFIED', expiresAt: new Date('2000-01-01') }] },
-    { shipments: [{ containerNumber: 'TEST', emptyReturnedAt: null }] },
-    { charges: [{ kind: 'COST', status: 'PROPOSED', estimatedAmount: new Prisma.Decimal(1) }] },
-    { invoices: [{ status: 'APPROVED', totalAmount: 100, freightAmount: 100, payments: [] }] },
-    { operations: [{ kind: 'WAREHOUSE', status: 'IN', quantity: 1 }] },
-    { operations: [{ kind: 'CLAIM', status: 'OPEN' }] },
-  ]) await assert.rejects(closeJob(tx, { ...job, ...changes }), error => error.status === 409);
+    {invoices:[{status:'APPROVED', freightAmount:'100', totalAmount:'111', payments:[]}]},
+    {charges:[{kind:'REVENUE',status:'APPROVED',actualAmount:'100'}]},
+    {charges:[{kind:'COST',status:'APPROVED',estimatedAmount:'60',actualAmount:'60'}]},
+    {charges:[{kind:'COST',status:'APPROVED',costSource:'INTERNAL',estimatedAmount:'60',actualAmount:'60'}]},
+    {invoices:[{id:'draft',status:'PENDING',freightAmount:'100',totalAmount:'100',payments:[]}]},
+  ]) assert.throws(() => guard({...job,...changes}), error => error.status === 409);
+  assert.doesNotThrow(() => guard({...job, charges:[{kind:'COST',status:'APPROVED',actualAmount:'60',estimatedAmount:'60'}],payments:[{direction:'PAYABLE',amount:'60'}]}));
+  assert.doesNotThrow(() => guard({...job, charges:[{kind:'COST',status:'APPROVED',costSource:'INTERNAL',actualAmount:'60',estimatedAmount:'60'}],payments:[{direction:'INTERNAL_EXPENSE',amount:'60'}]}));
+  assert.doesNotThrow(() => guard({...job,invoices:[{status:'APPROVED',freightAmount:'100',totalAmount:'111',payments:[{amount:'111'}]}]}));
 });

@@ -63,7 +63,6 @@ async function main() {
   await require('./seed-jpt')(prisma, admin);
   await require('./seed-own-fleet')(prisma, admin);
   await require('./seed-packing')(prisma, admin);
-  await require('./seed-director')(prisma, admin);
   await require('./seed-sea')(prisma, admin);
   await require('./seed-register-book')(prisma, admin);
   console.log('SCMU Merauke demo ready. Director: admin@scmu.local / Admin@1234; Admin: operasional@scmu.local / Ops@1234');

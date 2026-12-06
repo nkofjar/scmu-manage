@@ -2,6 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const model = await import('./registerModel.mjs').catch(() => ({}));
+test('mapping acceptance is an explicit boolean command, never forged audit metadata',()=>{
+ for(const value of [true,false])assert.equal(model.registerPayload({cargoMappingAccepted:value,cargoMappingAcceptance:{acceptedById:'forged'}}).cargoMappingAccepted,value);
+ assert.equal(model.registerPayload({cargoMappingAcceptance:{acceptedById:'server'}}).cargoMappingAccepted,undefined);
+ assert.equal(model.registerPayload({cargoMappingAcceptance:{acceptedById:'server'}}).cargoMappingAcceptance,undefined);
+});
+test('explicit reread retains source cargo groups in the register payload',()=>{
+ const cargoGroups=[{id:'cargo-1',description:'AMDK',containerCount:3,sourceWeight:'61250',sourceWeightUnit:'KG',mappingStatus:'SUGGESTED',containerNumbers:['C1','C2','C3']}];
+ assert.deepEqual(model.registerPayload({cargoGroups}).cargoGroups,cargoGroups);
+ assert.equal(model.registerPayload({}).cargoGroups,undefined);
+});
 test('trash remains read-only and distinct from an ordinary archive',()=>{
  const row={registerData:{trash:{deletedAt:'2026-10-30'}}};assert.equal(model.isRegisterDeleted(row),true);assert.equal(model.isRegisterArchived(row),true);
  assert.equal(model.isRegisterDeleted({archived:true}),false);assert.equal(model.isRegisterDeleted({deleted:true}),true);
@@ -34,6 +44,11 @@ test('legacy and current document/archive shapes resolve without losing availabi
  assert.equal(model.isRegisterArchived({archivedAt:'2026-01-01'}),true);assert.equal(model.isRegisterArchived({registerData:{archivedAt:'2026-01-01'}}),true);
  assert.deepEqual(model.registerDocumentAvailability({documentAvailability:{billOfLading:true,packingList:true}}),{billOfLading:true,packingList:true});
  assert.deepEqual(model.registerDocumentAvailability({documentSummary:{hasBL:true,hasPackingList:false}}),{billOfLading:true,packingList:false});
+});
+test('shipping wage routes are never selectable customer revenue',()=>{
+ const service={id:'service',category:'SERVICE',unit:'BL',enabled:true};
+ const wage={id:'route',category:'OTHER',cargoType:'TONASE',unit:'BL',enabled:true};
+ assert.deepEqual(model.selectableTariffs([service,wage],{}).map(r=>r.id),['service']);
 });
 test('register amount formats rupiah without floating point conversion', () => {
  assert.equal(typeof model.formatRegisterAmount,'function');

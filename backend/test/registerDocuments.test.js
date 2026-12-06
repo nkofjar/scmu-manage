@@ -193,6 +193,18 @@ test('staff download checks ownership for attachment, legacy BL and packing orig
         assert.equal(response.status,status);
         if(status===200) {assert.equal(await response.text(),'%PDF-synthetic download');assert.match(response.headers.get('content-disposition'),/Owned original.pdf/);}
       }
+      for(const category of ['TAX_INVOICE','PPH23_CERTIFICATE']) {
+        bill.files[0].category=category;
+        const before=structuredClone(bill.files);
+        const listed=await fetch(`${root}/api/bl-register/bill/files`,{headers:{'x-role':'ADMIN'}});
+        assert.equal(listed.status,200);
+        const historical=(await listed.json()).data.find(file=>file.id==='owned');
+        assert.equal(historical.category,category);assert.equal(historical.originalName,'Owned original.pdf');
+        const response=await fetch(`${root}/api/bl-register/bill/files/owned`,{headers:{'x-role':'ADMIN'}});
+        assert.equal(response.status,200);assert.equal(await response.text(),'%PDF-synthetic download');
+        assert.match(response.headers.get('content-disposition'),/Owned original.pdf/);
+        assert.deepEqual(bill.files,before,'reading historical tax attachments must not mutate their stored metadata');
+      }
       bill.files=[];
       for(const id of ['legacy','packing-original']) {
         // Different physical originals avoid deduplication in the file list.

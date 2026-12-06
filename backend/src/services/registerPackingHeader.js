@@ -4,12 +4,13 @@ const register = require('./blRegister');
 const workspace = require('./blWorkspace');
 const sea = require('./seaBills');
 const { canonical, MIME } = require('./packingImport');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const day = value => value ? new Date(value).toISOString().slice(0, 10) : null;
 
 
 function snapshot(bills, headerNumber) {
   fail(bills.length > 0 && bills.length <= 40, 'Select up to 40 B/L records');
+  for (const bill of bills) require('./internalPacking').assertLegacyPublication(bill);
   const first = bills[0];
   if(first.voyageId||bills.some(b=>b.voyageId))fail(bills.every(b=>b.voyageId===first.voyageId&&b.vesselId===first.vesselId),'Select B/L records from the same master vessel and voyage period');
   if(bills.length>1)fail(first.vesselName && first.voyageNumber, 'Complete vessel and voyage before combining shipments');
@@ -29,8 +30,7 @@ function snapshot(bills, headerNumber) {
     if (groups.length && operational.packing.status !== 'CONFIRMED') warnings.push(`${bill.billNumber}: Transkripsi Packing List masih berupa draf`);
     if (!groups.length) warnings.push(`${bill.billNumber}: Belum ada transkripsi; ringkasan memakai uraian kontainer yang diisi manual`);
     return { id: bill.id, version: bill.version, billNumber: bill.billNumber, shipperName: bill.shipperName, consigneeName: bill.consigneeName,
-      departureDate: book.departureDate || null, arrivalDate: book.arrivalDate || null,
-      storageUntil: operational.deadlines.storageUntil, demurrageFrom: operational.deadlines.demurrageFrom,
+      ...require('./internalPacking').scheduleSnapshot(bill),
       sourceFileIds: operational.packing.sourceFileIds, packingStatus: operational.packing.status,
       containers: containers.map(c => {
         const key = c.number?canonical(c.number):bill.id+':UNKNOWN'; fail(!seen.has(key), `Container ${c.number} appears on multiple selected B/L records; resolve it first`); seen.add(key);
@@ -47,13 +47,15 @@ function snapshot(bills, headerNumber) {
   });
   return { schema: 1, headerNumber, vesselName: first.vesselName, voyageNumber: first.voyageNumber, generatedAt: new Date().toISOString(),
     counts: { bills: records.length, containers: seen.size, size20: records.flatMap(r => r.containers).filter(c => c.size === '20').length, size21: records.flatMap(r => r.containers).filter(c => c.size === '21').length, size40: records.flatMap(r => r.containers).filter(c => c.size === '40').length, unknownSize: records.flatMap(r => r.containers).filter(c => !c.size).length },
-    records, warnings };
+    scheduleSignature:createHash('sha256').update(JSON.stringify(records.map(r=>({id:r.id,scheduleSignature:r.scheduleSignature})))).digest('hex'),records, warnings };
 }
 async function read(tx, selection, number) {
   fail(Array.isArray(selection) && selection.length && selection.length <= 40 && selection.every(row=>row&&typeof row.id==='string'&&row.id.length<=100&&Number.isInteger(row.version)&&row.version>0) && new Set(selection.map(row => row.id)).size === selection.length, 'Select distinct versioned B/L records, maximum 40');
   const bills = [];
   for (const row of [...selection].sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
-    const bill = await register.get(tx, row.id);
+    const current = await register.get(tx, row.id);
+    await require('./internalPacking').assertLegacyJourneyPublication(tx, current);
+    const bill = await require('./internalPacking').loadSchedule(tx, current);
     await sea.getBill(tx, bill.jobId, bill.id, row.version);
     bills.push(bill);
   }
@@ -106,11 +108,12 @@ async function save(tx, user, body, filename, size, expected) {
   const { bills, data } = await read(tx, body.selection, body.headerNumber);
   // The file was generated from this exact versioned selection before entering the transaction.
   fail(data.records.every((r, i) => r.id === expected.records[i].id && r.version === expected.records[i].version), 'B/L data changed; preview the Packing Header again', 409);
+  fail(data.scheduleSignature === expected.scheduleSignature, 'Jadwal pengiriman berubah. Buat pratinjau ulang.', 409);
   fail(!data.warnings.length || body.acceptWarnings === true, 'Review and acknowledge the Packing Header warnings');
   const originalName = `${data.headerNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.xlsx`;
   for (const bill of bills) {
     await tx.seaBillFile.create({ data: { billId: bill.id, category: 'PACKING_HEADER', contentVersion: bill.contentVersion, filename, originalName, mimeType: MIME, size, uploadedById: user.id, note: `Internal SCMU Packing Header; ${data.headerNumber}` } });
-    const operational = workspace.operationalOf(bill);
+    const operational = workspace.persistedOperationalOf(bill);
     operational.packing.headerNumber = data.headerNumber; operational.packing.headerStatus = 'READY';
     await tx.seaBill.update({ where: { id: bill.id }, data: { registerData: { ...bill.registerData, operational }, version: { increment: 1 } } });
     await audit(tx, user, 'PACKING_HEADER_CREATED', 'JobOrder', bill.jobId, { seaBillId: bill.id, filename, snapshot: expected });

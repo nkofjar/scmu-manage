@@ -9,14 +9,13 @@ import PackingSavedResults from './PackingSavedResults';
 import {useBL} from '../../i18n/bl.mjs';
 import {isRegisterArchived} from './registerModel.mjs';
 import {printInternalPacking} from './internalPackingPrint.mjs';
-import {billDocumentRows,isVoyageReference,isSharedDocument,packingMappedForBill,normalizeBillFiles} from './billScope.mjs';
+import {billDocumentRows,isSharedDocument,packingMappedForBill,normalizeBillFiles} from './billScope.mjs';
 import {Link} from 'react-router-dom';
 import {documentOptions,documentVisible,isReceiptReference} from '../Shipments/documentOwnership.mjs';
-export default function RegisterDocuments({bill,onVersion,owner='SUPPORTING',documentArea,packingView='ALL',compact=false,embedded=false,children}) {
+export default function RegisterDocuments({bill,onVersion,owner='SUPPORTING',packingView='ALL',compact=false,embedded=false,children}) {
  const {t}=useBL();const resource=useResource(bill.id?`/bl-register/${bill.id}/files`:null);
- const finance=documentArea==='FINANCE',financeCategories=['INVOICE','TAX_INVOICE','PPH23_CERTIFICATE','PAYMENT_PROOF'];
- const options=documentOptions(owner).filter(([category])=>!finance||financeCategories.includes(category));
- const [file,setFile]=useState(null);const [category,setCategory]=useState(finance?'INVOICE':owner==='BL'?'FINAL':owner==='PACKING'?'PACKING_LIST':'SUPPORTING');const [note,setNote]=useState('');
+ const options=documentOptions(owner);
+ const [file,setFile]=useState(null);const [category,setCategory]=useState(owner==='BL'?'FINAL':owner==='PACKING'?'PACKING_LIST':'SUPPORTING');const [note,setNote]=useState('');
  const [externalNumber,setExternalNumber]=useState('');const [documentDate,setDocumentDate]=useState('');const referenceRequired=['RECEIVING_REPORT','DELIVERY_ORDER'].includes(category);
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [fileError,setFileError]=useState('');const [success,setSuccess]=useState('');const [conflict,setConflict]=useState(false);const [preview,setPreview]=useState(null);const input=useRef(null);
  const [summaryFile,setSummaryFile]=useState(null);
@@ -26,8 +25,8 @@ export default function RegisterDocuments({bill,onVersion,owner='SUPPORTING',doc
  useEffect(()=>{if(lastBillVersion.current!==bill.version){lastBillVersion.current=bill.version;resource.reload();}},[bill.version,resource.reload]);
  const files=normalizeBillFiles(resource.data,bill.files||[]);
  const packingSources=owner==='PACKING'&&packingView==='SOURCES';const packingResults=owner==='PACKING'&&packingView==='RESULTS';
- const rows=billDocumentRows(files).filter(row=>documentVisible(row,owner)&&(!finance||financeCategories.includes(row.category))&&(!packingSources||row.category==='PACKING_LIST')&&(!packingResults||row.category!=='PACKING_LIST'));
- const voyageReferences=owner==='PACKING'&&!packingSources?files.filter(isVoyageReference):[];
+ const rows=billDocumentRows(files).filter(row=>documentVisible(row,owner)&&(!packingSources||row.category==='PACKING_LIST')&&(!packingResults||row.category!=='PACKING_LIST'));
+
  const outputRows=[...rows].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))||String(b.id).localeCompare(String(a.id)));
  const [selected,setSelected]=useState([]);const selectAll=useRef(null);
  const chosen=rows.filter(row=>selected.includes(row.id));const one=chosen.length===1?chosen[0]:null;
@@ -64,8 +63,8 @@ export default function RegisterDocuments({bill,onVersion,owner='SUPPORTING',doc
  const downloadSelected=async()=>{if(!chosen.length||busy)return;setBusy(true);setError('');try{if(one)await download(one);else{const response=await api.post(`/bl-register/${bill.id}/files/download`,{fileIds:chosen.map(row=>row.id)},{responseType:'blob',timeout:60000});const url=URL.createObjectURL(response.data);const link=document.createElement('a');link.href=url;link.download='dokumen-pengiriman.zip';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}catch(e){setError(e.response?.data?.message||e.message);}finally{setBusy(false);}};
  const printRow=async row=>{if(!row||busy)return;setBusy(true);setError('');try{const response=await api.get(`/bl-register/${bill.id}/files/${row.id}/packing-output`);if(response.data.kind==='VOYAGE_PACKING')throw new Error(t('Rekap kapal dikelola pada pengiriman kapal.'));printInternalPacking(response.data);}catch(e){setError(e.response?.data?.message||e.message);}finally{setBusy(false);}};
  const printSelected=()=>printRow(one);
- return <section className={embedded?'space-y-3':'card p-5 space-y-4'} data-register-documents data-document-owner={owner} data-document-area={documentArea} data-bl-packing-section={packingSources?'sources':packingResults?'results':undefined}>
-  {!(compact&&packingResults)&&<h2 className="font-semibold">{t(finance?'Dokumen transaksi & pajak':packingSources?(compact?'PL mitra':'Dokumen sumber PL mitra'):packingResults?'Hasil Packing List & riwayat revisi':owner==='BL'?'File B/L':owner==='PACKING'?'File Packing List':'Dokumen pendukung pengiriman')}</h2>}{!compact&&<p className="text-sm text-zinc-400">{t(packingSources?'Unggah dan lihat dokumen asli dari mitra. Ringkasan dokumen sumber bukan Kepala Packing List B/L ini.':packingResults?'Hasil yang tersimpan untuk B/L ini. Revisi sebelumnya tetap dapat dilihat dan diunduh; rekap kapal ditampilkan terpisah sebagai referensi.':owner==='BL'?'File B/L dikelola di sini tanpa membuat register ganda.':owner==='PACKING'?'Packing List mitra dan hasil internal pada bagian ini hanya untuk B/L yang sedang dibuka.':'B/L dan Packing List dikelola melalui tab masing-masing. Dokumen di halaman ini hanya untuk berkas pendukung.')}</p>}
+ return <section className={embedded?'space-y-3':'card p-5 space-y-4'} data-register-documents data-document-owner={owner} data-bl-packing-section={packingSources?'sources':packingResults?'results':undefined}>
+  {!(compact&&packingResults)&&<h2 className="font-semibold">{t(packingSources?(compact?'PL mitra':'Dokumen sumber PL mitra'):packingResults?'Hasil Packing List & riwayat revisi':owner==='BL'?'File B/L':owner==='PACKING'?'File Packing List':'Dokumen pendukung pengiriman')}</h2>}{!compact&&<p className="text-sm text-zinc-400">{t(packingSources?'Unggah dan lihat dokumen asli dari mitra. Ringkasan dokumen sumber bukan Kepala Packing List B/L ini.':packingResults?'Hasil yang tersimpan untuk B/L ini. Revisi sebelumnya tetap dapat dilihat dan diunduh; rekap kapal ditampilkan terpisah sebagai referensi.':owner==='BL'?'File B/L dikelola di sini tanpa membuat register ganda.':owner==='PACKING'?'Packing List mitra dan hasil internal pada bagian ini hanya untuk B/L yang sedang dibuka.':'B/L dan Packing List dikelola melalui tab masing-masing. Dokumen di halaman ini hanya untuk berkas pendukung.')}</p>}
   {owner==='BL'&&!compact&&<div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2">{[
    ['B/L',resource.data?.availability?.billOfLading??bill.documentAvailability?.billOfLading??(has('DRAFT')||has('FINAL')),'Wajib'],
    ['Packing List mitra',has('PACKING_LIST'),policy==='BL_AND_PACKING'?'Wajib dari mitra':'Tidak diwajibkan'],
@@ -75,7 +74,7 @@ export default function RegisterDocuments({bill,onVersion,owner='SUPPORTING',doc
   {!compact&&<><div className="flex flex-wrap gap-2">{['receiptStatus','internalStatus','releaseStatus'].map(key=>{const value=bill.documentSummary?.[key]||bill[key];return value?<span key={key} data-document-status={value}><StatusBadge status={value}/></span>:null;})}</div><p className="text-xs text-zinc-400">{t('File tersimpan belum berarti B/L terverifikasi atau barang dilepas oleh pelayaran.')}</p></>}
   <Notice message={fileError||error||resource.error}/>{success&&<p role="status" className="text-sm text-emerald-300">{Array.isArray(success)?success.map(message=>t(message)).join(' '):t(success)}</p>}
   {conflict&&<Button type="button" variant="secondary" disabled={busy} onClick={refresh}>{t('Muat ulang data')}</Button>}
-  {compact&&!packingResults&&<Button variant="secondary" disabled={!bill.id||isRegisterArchived(bill)||busy||conflict} aria-expanded={uploadOpen} onClick={()=>setUploadOpen(value=>!value)}>{t(finance?'Unggah bukti transaksi':owner==='BL'?'Unggah B/L':packingSources?'Unggah PL mitra':'Unggah lampiran pendukung')}</Button>}
+  {compact&&!packingResults&&<Button variant="secondary" disabled={!bill.id||isRegisterArchived(bill)||busy||conflict} aria-expanded={uploadOpen} onClick={()=>setUploadOpen(value=>!value)}>{t(owner==='BL'?'Unggah B/L':packingSources?'Unggah PL mitra':'Unggah lampiran pendukung')}</Button>}
   {!packingResults&&(!compact||uploadOpen)&&<><fieldset disabled={!bill.id||isRegisterArchived(bill)||busy||conflict} className="grid sm:grid-cols-2 gap-3">
    <label className="space-y-1"><span className="text-xs text-zinc-400">{t('File dokumen')}</span><input ref={input} aria-label={t('File dokumen')} className="input-field" type="file" onChange={choose}/></label>
    <label className="space-y-1"><span className="text-xs text-zinc-400">{t('Kategori dokumen')}</span><select className="input-field" aria-label={t('Kategori dokumen')} value={category} onChange={event=>setCategory(event.target.value)}>{options.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></label>
@@ -84,7 +83,7 @@ export default function RegisterDocuments({bill,onVersion,owner='SUPPORTING',doc
    <div className="flex items-end"><Button type="button" disabled={!file||!!fileError||!bill.id||isRegisterArchived(bill)||busy||conflict||referenceRequired&&(!externalNumber.trim()||!documentDate)} onClick={upload}>{t(busy?'Mengunggah?':'Unggah dokumen')}</Button></div>
   </fieldset>
   <p className="text-xs text-zinc-500">{t('Semua format dokumen, maksimal 5 MB. File yang tidak dapat dipratinjau tetap bisa diunduh.')}</p></>}
-  {owner==='SUPPORTING'&&!finance&&<Link className="text-brand-500 text-sm" to='?tab=driver-bons'>{t('Bukti Serah Terima Barang dikelola melalui Bonrate Sopir.')}</Link>}
+  {owner==='SUPPORTING'&&<Link className="text-brand-500 text-sm" to='?tab=driver-bons'>{t('Bukti Serah Terima Barang dikelola melalui Bonrate Sopir.')}</Link>}
   {!bill.id&&<p className="text-sm text-zinc-500">{t('Simpan pengiriman terlebih dahulu untuk mengaktifkan unggah di bagian ini.')}</p>}
   {children}
   {compact&&packingResults?<PackingSavedResults rows={outputRows} busy={busy} readonly={conflict||isRegisterArchived(bill)} onView={setPreview} onDownload={download} onPrint={printRow} onDelete={row=>{setError('');setReason('');setDeleting([row]);}}/>:<>
@@ -105,7 +104,7 @@ export default function RegisterDocuments({bill,onVersion,owner='SUPPORTING',doc
    {key:'category',label:t('Kategori dokumen'),render:row=>t(({DRAFT:'B/L draft',FINAL:'B/L final',PACKING_LIST:'Packing List mitra',INTERNAL_PACKING_LIST:'Packing List internal',INTERNAL_PACKING_RECAP:'Rekap Packing List internal',PACKING_HEADER:'Kepala Packing List',RECEIVING_REPORT:'Berita Acara',INVOICE:'Invoice/tagihan',DELIVERY_ORDER:'Delivery Order (DO)',MANIFEST:'Manifest',WAYBILL:'Surat jalan',POD:'Bukti serah terima/POD',TAX_INVOICE:'Faktur pajak',PPH23_CERTIFICATE:'Bukti potong PPh 23',DRIVER_BON:'Bonrate sopir',SUPPORTING:'Dokumen pendukung'})[row.category]||row.category)},{key:'createdAt',label:t('Date'),render:row=>row.createdAt?.slice(0,10)||'?'},
    {key:'note',label:t('Catatan dokumen'),className:'min-w-48 max-w-sm whitespace-normal break-words'},
   ]}/></>}
-  {voyageReferences.length>0&&(!compact?<section data-voyage-references className="rounded-lg border border-zinc-700 p-4 space-y-2"><h3 className="font-semibold text-sm">{t('Referensi rekap kapal')}</h3><p className="text-xs text-zinc-500">{t('Rekap gabungan bukan Packing List khusus B/L ini dan tidak menandakan rincian B/L sudah disiapkan.')}</p>{voyageReferences.map(row=><p key={row.id} className="text-sm break-words">{row.originalName}</p>)}{bill.journeyId?<Link className="text-brand-500 text-sm underline" to={`/shipments/${bill.journeyId}?tab=summary&recapFiles=1`}>{t('Lihat rekap pada pengiriman kapal')} →</Link>:<p className="text-xs text-zinc-500">{t('Rekap kapal dikelola pada pengiriman kapal.')}</p>}</section>:bill.journeyId&&<Link data-voyage-references className="block text-xs text-brand-500 underline" to={`/shipments/${bill.journeyId}?tab=summary&recapFiles=1`}>{t('Lihat rekap pada pengiriman kapal')} →</Link>)}
+
   {summaryFile&&<PartnerPackingSummary bill={bill} file={summaryFile} onClose={()=>setSummaryFile(null)} onSaved={async()=>{await onVersion?.();resource.reload();}}/>}
   {preview&&<DetailModal title="Document preview" onClose={()=>setPreview(null)}><DocumentPreview endpoint={`/bl-register/${bill.id}/files/${preview.id}`} name={preview.originalName} mimeType={preview.mimeType}/></DetailModal>}
   {deleting&&<Modal open title={t('Hapus lampiran')} width="max-w-lg" onClose={()=>!busy&&setDeleting(null)} footer={<div className="flex justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={()=>setDeleting(null)}>{t('Cancel')}</Button><Button type="submit" form={deleteForm} variant="danger" disabled={busy||conflict||!reason.trim()}>{t(busy?'Menghapus…':'Hapus lampiran')}</Button></div>}>

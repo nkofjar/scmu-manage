@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_LANGUAGE, LANGUAGE_STORAGE_KEY, indonesia, isLanguage, readLanguage, translate } from './translations.mjs';
-import { createInvoiceHtml } from '../pages/Invoices/invoiceTemplate.mjs';
+import { printableInternalPacking } from '../pages/BL/internalPackingPrint.mjs';
 import { retryAfterSeconds } from '../api/retryAfter.mjs';
 import { downloadCsv } from '../utils/format.mjs';
 import { isInternalRole } from '../auth-policy.mjs';
@@ -54,44 +54,23 @@ test('translation catalogue preserves interpolation placeholders', () => {
   }
 });
 
-const invoice = {
-  invoiceNumber: 'SCMU-INV-001', status: 'PAID', freightAmount: 35000, gstAmount: 0,
-  totalAmount: 35000, currency: 'IDR', invoiceDate: '2026-10-18T00:00:00.000Z',
-  company: { name: 'SCMU <script>alert(1)</script>', email: 'info@scmu.local' },
-  shipment: { shipmentNumber: 'SCMU-SHP-001', originCity: 'Surabaya', destCity: 'Merauke' },
-  notes: 'Sample & demo',
-};
-
-test('printed invoice follows selected language and locale without changing business data', () => {
-  const original = structuredClone(invoice);
-  const options = { generatedAt: new Date('2026-10-18T00:00:00.000Z') };
-  const id = createInvoiceHtml(invoice, { ...options, language: 'id' });
-  const en = createInvoiceHtml(invoice, { ...options, language: 'en' });
-  assert.ok(id.includes('<html lang="id">'));
-  assert.ok(id.includes('Ditagihkan Kepada'));
-  assert.ok(id.includes('Tanggal Invoice'));
-  assert.ok(id.includes('Lunas'));
-  assert.ok(id.includes('35.000'));
-  assert.ok(en.includes('<html lang="en">'));
-  assert.ok(en.includes('Bill To'));
-  assert.ok(en.includes('Paid'));
-  assert.ok(en.includes('35,000'));
-  for (const html of [id, en]) {
-    assert.ok(html.includes('SCMU-INV-001'));
-    assert.ok(html.includes('Merauke'));
-    assert.ok(html.includes('info@scmu.local'));
-    assert.ok(html.includes('SCMU &lt;script&gt;alert(1)&lt;/script&gt;'));
-    assert.ok(!html.includes('<script>'));
-    assert.ok(!html.includes('${tr('));
-  }
-  assert.deepEqual(invoice, original);
-});
-
-test('JPT invoice prints IDR line items and remaining balance without exposing vendor prices', () => {
-  const html = createInvoiceHtml({ invoiceNumber: 'INV-IDR', currency: 'IDR', status: 'APPROVED', freightAmount: 15000000, gstAmount: 0, totalAmount: 15000000, balance: '10000000.00', invoiceDate: '2026-10-18', job: { jobNumber: 'JOB-001', title: 'Door-to-door', originCity: 'Surabaya', destCity: 'Jayapura' }, items: [{ description: 'Sea freight <unsafe>', amount: 15000000 }] }, { language: 'id' });
-  assert.ok(html.includes('Rp')); assert.ok(html.includes('15.000.000')); assert.ok(html.includes('10.000.000'));
-  assert.ok(html.includes('Sea freight &lt;unsafe&gt;')); assert.ok(html.includes('JOB-001'));
-  assert.ok(html.includes('Sisa tagihan')); assert.ok(!html.includes('₹')); assert.ok(!html.includes('buyRate'));
+test('retained packing print escapes historical identities and goods without mutating source data', () => {
+  const data = {
+    documentNumber: 'PL-ARCHIVE-001', billNumber: 'BL-001', vesselName: 'SCMU', voyageNumber: '01',
+    sourceType: 'RECEIVING_REPORT', sources: [{number: '<script>alert(1)</script>', date: '2026-10-18'}],
+    groups: [{containerNumber: 'SCMU1234567', recipientName: '<img src=x onerror=alert(1)>',
+      items: [{description: 'Goods & <unsafe>', expectedPackages: 2, packages: 0, damagedPackages: 0}]}],
+    totals: {packages: 0, volumeCbm: null}, warnings: [],
+  };
+  const original = structuredClone(data);
+  const html = printableInternalPacking(data);
+  assert.ok(html.includes('PL-ARCHIVE-001'));
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(html.includes('Goods &amp; &lt;unsafe&gt;'));
+  assert.ok(!html.includes('<script>') && !html.includes('<img'));
+  assert.ok(html.includes('TOTAL KOLI: 0'));
+  assert.deepEqual(data, original);
 });
 
 test('job ledger export includes headers and values and neutralizes spreadsheet formulas', async () => {

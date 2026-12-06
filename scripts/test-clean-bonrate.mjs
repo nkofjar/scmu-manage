@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+const require=createRequire(new URL('../frontend/package.json',import.meta.url));
+const React=require('react'),{create,act}=require('react-test-renderer'),{createServer}=require('vite');
+globalThis.document={documentElement:{}};globalThis.localStorage={getItem:()=>null,setItem(){}};globalThis.window={location:{href:'http://localhost'},addEventListener(){},removeEventListener(){}};
+const server=await createServer({root:fileURLToPath(new URL('../frontend/',import.meta.url)),envFile:false,server:{middlewareMode:true,hmr:false},appType:'custom'});let mounted;
+const text=n=>typeof n==='string'?n:(Array.isArray(n)?n:n?.children||[]).map(text).join('');
+const pause=()=>act(async()=>{await new Promise(r=>setTimeout(r,360));});
+try{
+ const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx'),{default:Fields,BonrateValueSummary}=await server.ssrLoadModule('/src/pages/BL/BonratePricingFields.jsx'),{default:api}=await server.ssrLoadModule('/src/api/client.js');
+ const {blankDriverWork,driverWorkPayload,changeDriverWork,editDriverWork}=await server.ssrLoadModule('/src/pages/BL/driverDeliveriesModel.mjs');
+ api.get=async()=>({data:{data:[{category:'SERVICE',enabled:true,routeDestination:'Semangga'},{category:'OTHER',enabled:true,routeDestination:'semangga'},{category:'SERVICE',enabled:true,routeDestination:'Kurik'},{category:'SERVICE',enabled:false,routeDestination:'Disabled'},{category:'DRIVER_BON',enabled:true,routeDestination:'Wage excluded'},{category:'OPERATING_COST',enabled:true,routeDestination:'Cost excluded'},{category:'SERVICE',enabled:true,effectiveTo:'2020-01-01',routeDestination:'Expired'},{category:'SERVICE',enabled:true,effectiveFrom:'2099-01-01',routeDestination:'Future'}]}});
+ const calls=[];api.post=(url,body,options)=>new Promise(resolve=>calls.push({url,body,options,resolve}));
+ let form={...blankDriverWork('a','C1'),economicPurpose:'COMPANY_REVENUE',truckingType:'EXTERNAL',driverName:'Driver',vehicleNumber:'PA 123',tariffArea:'OUTSIDE',tariffRegion:'Semangga',cargoCategory:'MIXED',wageUnit:'RIT',deliveries:[{billId:'a',containerNumber:'C1',recipient:'Receiver',receivedDate:'2026-01-01',items:[{owner:'Owner',label:'Rice',packaging:'SAK',quantity:2,packageWeightKg:900}]}]},version=1,language='id';
+ const render=()=>React.createElement(LanguageProvider,{key:language,initialLanguage:language},React.createElement(Fields,{form,onChange:(k,v)=>{form=changeDriverWork(form,k,v);},base:'/bl-register/a/driver-operations',version}));
+ const update=()=>act(async()=>mounted.update(render()));
+ await act(async()=>{mounted=create(render());});
+ assert.equal(mounted.root.findAllByProps({'aria-label':'Kategori muatan'}).length,0);
+ assert.equal(mounted.root.findAllByType('button').filter(n=>text(n)==='Hitung upah').length,0);
+ assert.equal(mounted.root.findAllByProps({'aria-label':'Satuan tarif'}).length,0);assert.equal(mounted.root.findAllByProps({'data-driver-wage-summary':true}).length,0,'edit form has no duplicate summary');
+ assert.deepEqual(mounted.root.findByProps({'aria-label':'Wilayah tarif'}).findAllByType('option').map(n=>n.props.value),['','Kurik','Semangga']);
+ assert.equal(mounted.root.findAllByProps({'aria-label':'Jumlah rit'}).length,0);
+ await pause();assert.equal(calls.length,1);assert(!Object.hasOwn(calls[0].body.work,'wageSnapshot'));
+ form=changeDriverWork(form,'tariffRegion','Kurik');await update();assert(calls[0].options.signal.aborted);await pause();assert.equal(calls.length,2);
+ const priced={pricingStatus:'UNPRICED',pricingReason:'CURRENT_PREVIEW'};
+ await act(async()=>calls[0].resolve({data:{wageSnapshot:{...priced,pricingReason:'STALE_PREVIEW'}}}));assert(!text(mounted.toJSON()).includes('STALE_PREVIEW'));
+ await act(async()=>calls[1].resolve({data:{wageSnapshot:priced}}));assert(text(mounted.toJSON()).includes('CURRENT_PREVIEW'));
+ form={...form,cargoCategory:'NON_MIXED',notes:'Unrelated'};await update();await pause();assert.equal(calls.length,2);
+ form=changeDriverWork(form,'tariffRegion','One');await update();form=changeDriverWork(form,'tariffRegion','Two');await update();await pause();assert.equal(calls.length,3,'rapid edits debounce');
+ version++;await update();assert(calls[2].options.signal.aborted);await pause();assert.equal(calls.length,4);
+ await act(async()=>mounted.root.findByProps({'aria-label':'Area tarif'}).props.onChange({target:{value:'CITY'}}));await update();
+ assert.equal(form.tariffRegion,'Dalam kota');assert.equal(mounted.root.findAllByProps({'aria-label':'Wilayah tarif'}).length,0);
+ assert.equal(driverWorkPayload(form).tariffRegion,'Dalam kota');
+ form={...form,containerNumbers:['C1','C2'],containers:[{number:'C1',size:'20'},{number:'C2',size:'40'}]};await update();await pause();const selectionCall=calls.at(-1);assert.deepEqual(selectionCall.body.work.containerNumbers,['C1','C2']);form={...form,containers:[{number:'C1',size:'40'},{number:'C2',size:'40'}]};await update();assert(selectionCall.options.signal.aborted,'all container sizes invalidate pricing key');
+ form=changeDriverWork(form,'rateType','TONASE');await update();const weight=()=>mounted.root.findByProps({'aria-label':'Berat total (ton)'});assert.equal(weight().props.value,'');await act(async()=>weight().props.onChange({target:{value:'1,234567'}}));await update();assert.equal(form.actualWeightKg,'1234.567');assert.equal(driverWorkPayload(form).actualWeightKg,'1234.567');assert.equal(driverWorkPayload(form).wageUnit,'TON');
+ form=editDriverWork({...form,id:'legacy',rateType:'RB',wageUnit:'SAK',tripCount:7,cargoCategory:'MIXED'});await update();assert.equal(driverWorkPayload(form).wageUnit,'SAK');assert.equal(driverWorkPayload(form).tripCount,7);assert.equal(form.cargoCategory,'MIXED');assert.equal(mounted.root.findAllByProps({'aria-label':'Satuan tarif'}).length,0);assert.equal(mounted.root.findAllByProps({'aria-label':'Berat total (ton)'}).length,0);
+ language='en';await update();assert(text(mounted.toJSON()).includes('Tariff area'));assert(!text(mounted.toJSON()).includes('Cargo category'));
+ await act(async()=>mounted.unmount());mounted=null;await pause();assert(calls.at(-1).options.signal.aborted);
+ for(const lang of ['id','en']){await act(async()=>{mounted=create(React.createElement(LanguageProvider,{initialLanguage:lang},React.createElement(BonrateValueSummary,{work:{...form,economicPurpose:undefined,wageSnapshot:{pricingStatus:'PRICED',amount:'150000',quantity:2,unit:'SAK',unitPrice:'75000'}}})));});assert(text(mounted.toJSON()).includes(lang==='id'?'Upah sopir':'Driver wage'));assert(text(mounted.toJSON()).includes(lang==='id'?'Wilayah tarif':'Tariff region'));await act(async()=>mounted.unmount());mounted=null;}
+ console.log('PASS clean automatic wages characterization: ID/EN mounted controls, catalog distinct regions, city mapping, RIT/TON, historical SAK/category, explicit TON, debounce, stale/version/unmount guards, snapshot-free payload');
+}finally{if(mounted)await act(async()=>mounted.unmount());await server.close();}

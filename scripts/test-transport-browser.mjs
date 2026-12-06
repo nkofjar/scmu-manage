@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {homedir} from 'node:os';
 import {mkdir} from 'node:fs/promises';
 import {checkPage} from './browser-check.mjs';
+const scratch=path.join(process.env.LOCALAPPDATA||path.join(homedir(),'AppData','Local'),'hermes','cache','scratch');
+process.env.TMPDIR=scratch;process.env.TEMP=scratch;process.env.TMP=scratch;await mkdir(scratch,{recursive:true});
+process.env.TAILWIND_MODE='build';process.env.BROWSERSLIST_IGNORE_OLD_DATA='true';
 const root=fileURLToPath(new URL('..',import.meta.url)),require=createRequire(new URL('../frontend/package.json',import.meta.url)),{createServer}=require('vite');
 process.chdir(path.join(root,'frontend'));
 // All API transport is replaced; fixture writes never reach a live server.
@@ -72,6 +76,6 @@ const overflow=()=>check(document.documentElement.scrollWidth<=innerWidth+1,'pag
  document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:true,checks}));
 }catch(e){document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:false,checks,error:e.message}));}})();`;
 const fixtureId=path.join(root,'frontend','__transport-check.jsx').replaceAll('\\','/');
-const server=await createServer({root:path.join(root,'frontend'),plugins:[{name:'transport-fixture',resolveId(id){if(id==='/__transport-check.jsx')return fixtureId;},load(id){if(id===fixtureId)return entry;},configureServer(server){server.middlewares.use(async(req,res,next)=>{if(!req.url.startsWith('/__transport-check.html'))return next();res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__transport-check.jsx"></script></body></html>'));});}}],server:{host:'127.0.0.1',port:0,hmr:false}});
-const output=path.join(process.env.TMPDIR||path.join(root,'.demo'),'transport-browser');await mkdir(output,{recursive:true});await new Promise(resolve=>server.httpServer.listen(0,'127.0.0.1',resolve));
-try{for(const [width,language]of [[1440,'id'],[390,'id'],[1440,'en'],[390,'en']]){const result=await checkPage({chrome:process.env.SCMU_TEST_BROWSER||'/snap/bin/chromium',output,width,height:1000,url:'http://127.0.0.1:'+server.httpServer.address().port+'/__transport-check.html?language='+language,screenshot:path.join(output,language+'-'+width+'.png')});assert(result.ok,language+' '+width+': '+result.error+'; passed '+result.checks.join('; '));console.log('PASS '+language+' '+width+': '+result.checks.join('; '));}}finally{await server.close();}
+const server=await createServer({root:path.join(root,'frontend'),envFile:false,cacheDir:path.join(scratch,'transport-vite-cache'),plugins:[{name:'transport-fixture',resolveId(id){if(id==='/__transport-check.jsx')return fixtureId;},load(id){if(id===fixtureId)return entry;},configureServer(server){server.middlewares.use(async(req,res,next)=>{if(!req.url.startsWith('/__transport-check.html'))return next();res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__transport-check.jsx"></script></body></html>'));});}}],server:{host:'127.0.0.1',port:0,hmr:false}});
+const output=path.join(scratch,'transport-browser');await mkdir(output,{recursive:true});await new Promise(resolve=>server.httpServer.listen(0,'127.0.0.1',resolve));
+try{for(const [width,language]of [[1440,'id'],[390,'id'],[1440,'en'],[390,'en']]){const result=await checkPage({chrome:process.env.SCMU_TEST_BROWSER||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':'/snap/bin/chromium'),output,width,height:1000,url:'http://127.0.0.1:'+server.httpServer.address().port+'/__transport-check.html?language='+language,screenshot:path.join(output,language+'-'+width+'.png')});assert(result.ok,language+' '+width+': '+result.error+'; passed '+result.checks.join('; '));console.log('PASS '+language+' '+width+': '+result.checks.join('; '));}}finally{await server.close();}

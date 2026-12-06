@@ -151,7 +151,11 @@ const invalidate = { internalStatus: 'SEA_UNCHECKED', reviewedContentVersion: nu
 async function updateBill(tx, user, jobId, id, body) {
   const bill = await getBill(tx, jobId, id, body.version); const job = await mutableJob(tx, jobId);
   const mergedContainers = body.containers === undefined ? bill.containers : Array.isArray(body.containers) ? body.containers.map(row=>({...(bill.containers||[]).find(old=>old.number===String(row?.number||'').trim().toUpperCase()),...row})) : body.containers;
-  const fields = metadata({ ...bill, ...body, containers:mergedContainers }, body.containers ?? [], bill.registerData?.containers || []); const allocations = await allocationData(tx, job, bill.shipmentId, bill.id, body.allocations ?? bill.allocations);
+  const fields = metadata({ ...bill, ...body, containers:mergedContainers }, body.containers ?? [], bill.registerData?.containers || []);
+  // Omitted cargo links are historical evidence, not an implicit request to
+  // revalidate/recreate them from the current packing lists.
+  const updateAllocations = body.allocations != null;
+  const allocations = updateAllocations ? await allocationData(tx, job, bill.shipmentId, bill.id, body.allocations) : bill.allocations;
   const identity = await registerIdentity(tx, fields.billNumber, bill);
   if(body.containers!==undefined)await require('./driverOperations').assertBillChange(tx,bill,require('./blRegister').normalize({containers:body.containers},bill).containers);
   const registerData = body.containers !== undefined && Array.isArray(bill.registerData?.containers)
@@ -159,8 +163,8 @@ async function updateBill(tx, user, jobId, id, body) {
     : undefined;
   const changed = !isDeepStrictEqual(contentSnapshot(bill), contentSnapshot({ ...fields, shipment:bill.shipment, allocations })) || fields.reviewIssues !== bill.reviewIssues;
   const note = text(body.revisionNote, 'Revision note', 2000, !bill.approvedSnapshot || !changed);
-  await tx.seaBillCargo.deleteMany({ where: { billId: id } });
-  await tx.seaBill.update({ where: { id }, data: { ...fields, registerIdentity: identity, ...(registerData ? { registerData: json(registerData) } : {}), version: { increment: 1 }, ...(changed ? invalidate : {}), allocations: { create: allocations } } });
+  if (updateAllocations) await tx.seaBillCargo.deleteMany({ where: { billId: id } });
+  await tx.seaBill.update({ where: { id }, data: { ...fields, registerIdentity: identity, ...(registerData ? { registerData: json(registerData) } : {}), version: { increment: 1 }, ...(changed ? invalidate : {}), ...(updateAllocations ? { allocations: { create: allocations } } : {}) } });
   if (changed) await tx.jobDocument.update({ where: { id: bill.documentId }, data: { status: receipt(bill)==='SEA_NOT_RECEIVED' ? 'PENDING' : 'UPLOADED', verifiedById: null, type: fields.documentKind } });
   return history(tx, user, id, 'SEA_BILL_UPDATED', note);
 }
@@ -184,57 +188,7 @@ async function attach(tx, user, jobId, id, body, file) {
   if (resets) await tx.jobDocument.update({ where: { id: bill.documentId }, data: { filename: uploaded.filename, originalName: uploaded.originalName, mimeType: uploaded.mimeType, size: uploaded.size, uploadedById: user.id, status: 'UPLOADED', verifiedById: null } });
   return history(tx, user, id, 'SEA_FILE_UPLOADED', note);
 }
-const checkKeys = ['parties','route','containers','cargo','finalDocument'];
-async function verification(tx, jobId, id, body) {
-  const bill = await getBill(tx, jobId, id, body.version);
-  fail(receipt(bill) === 'SEA_FINAL_RECEIVED', 'Upload a final document for the current cargo revision', 409);
-  fail(bill.allocations.length, 'Link the packing lists or cargo portions covered by this BL', 409);
-  fail(body.checks && checkKeys.every(key=>body.checks[key] === true), 'Confirm all five BL checks before verification');
-  const job = await mutableJob(tx, jobId);
-  await allocationData(tx, job, bill.shipmentId, id, bill.allocations);
-  // A changed packing list must first be explicitly reselected/saved, even when
-  // the director is reviewing another discrepancy. This refreshes its snapshot.
-  fail(!issues(bill).includes('SEA_PACKING_CHANGED'), 'Packing list changed; review and save the cargo links again', 409);
-  return { bill, checks: Object.fromEntries(checkKeys.map(key=>[key,true])), issues: issues(bill) };
-}
-async function markMatched(tx, user, prepared, note, action = 'SEA_BILL_VERIFIED') {
-  const { bill, checks } = prepared;
-  await tx.seaBill.update({ where: { id: bill.id }, data: { internalStatus: 'SEA_MATCHED', reviewedContentVersion: bill.contentVersion, reviewedAt: new Date(), reviewedById: user.id, reviewChecks: checks, approvedSnapshot: contentSnapshot(bill), version: { increment: 1 } } });
-  await tx.jobDocument.update({ where: { id: bill.documentId }, data: { status: 'VERIFIED', verifiedById: user.id } });
-  return history(tx, user, bill.id, action, note);
-}
-async function verify(tx, user, jobId, id, body) {
-  const prepared = await verification(tx, jobId, id, body); fail(!prepared.issues.length, 'Submit BL discrepancies or material changes for director approval', 403);
-  return markMatched(tx, user, prepared, body.note);
-}
-async function correction(tx, user, jobId, id, body) {
-  const bill = await getBill(tx, jobId, id, body.version); const note = text(body.note, 'Correction explanation', 2000);
-  await tx.seaBill.update({ where: { id }, data: { ...invalidate, internalStatus: 'SEA_CORRECTION', reviewIssues: note, version: { increment: 1 } } });
-  await tx.jobDocument.update({ where: { id: bill.documentId }, data: { status: 'UPLOADED', verifiedById: null } });
-  return history(tx, user, id, 'SEA_BILL_CORRECTION', note);
-}
-async function confirmRelease(tx, user, jobId, id, body) {
-  const bill = await getBill(tx, jobId, id, body.version);
-  fail(bill.internalStatus === 'SEA_MATCHED' && bill.reviewedContentVersion === bill.contentVersion && !issues(bill).includes('SEA_PACKING_CHANGED'), 'Verify the current BL internally before recording carrier release', 409);
-  const proof = bill.files.find(file=>file.id===body.proofId && ['RELEASE','DELIVERY_ORDER'].includes(file.category) && file.contentVersion===bill.contentVersion);
-  fail(proof, 'Attach carrier release evidence or a delivery order for this revision', 409);
-  const releasedAt = date(body.releasedAt); fail(releasedAt.getTime() <= Date.now()+60000, 'Carrier release date cannot be in the future');
-  await tx.seaBill.update({ where: { id }, data: { releaseStatus: 'SEA_RELEASE_CONFIRMED', releaseMethod: choice(body.method, ['ORIGINAL_SURRENDER','TELEX','SEA_WAYBILL','ELECTRONIC','OTHER'], 'Release method'), releaseReference: text(body.reference, 'Carrier confirmation reference', 200), releaseNote: text(body.note, 'Carrier confirmation note', 2000), releaseProofId: proof.id, releasedAt, releasedById: user.id, version: { increment: 1 } } });
-  return history(tx, user, id, 'SEA_RELEASE_RECORDED', body.note);
-}
-function checkSeaClosure(job) {
-  const legs=(job.shipments || []).filter(leg=>leg.mode==='SEA'&&leg.status!=='CANCELLED');
-  const bills = (job.seaBills || []).filter(bill=>legs.some(leg=>leg.id===bill.shipmentId));
-  fail(legs.every(leg=>bills.some(bill=>bill.shipmentId===leg.id)), 'Record a sea document for every active sea transport leg',409);
-  for (const bill of bills) {
-    if (bill.registerNumber || bill.registerData?.containers?.length) {
-      const operational=require('./blRegister').normalize({},bill).containers;
-      fail(operational.every(row=>row.status==='EMPTY_RETURNED' && row.emptyReturnedAt), 'Return every registered container with an empty-return date before closing',409);
-    }
-    fail(bill.internalStatus==='SEA_MATCHED' && bill.reviewedContentVersion===bill.contentVersion && !issues(bill).includes('SEA_PACKING_CHANGED'), 'Verify current sea documents and packing links before closing', 409);
-    if (job.jobType==='RECEIVER') fail(bill.releaseStatus==='SEA_RELEASE_CONFIRMED' && bill.releaseProofId, 'Record carrier release evidence for receiving sea shipments before closing', 409);
-  }
-}
+
 async function transportChanged(tx,user,before,after) {
   const keys=['mode','carrierId','originCity','destCity','vesselFlight','containerNumber','sealNumber'];
   const active=after.mode==='SEA'&&after.status!=='CANCELLED';
@@ -248,4 +202,4 @@ async function transportChanged(tx,user,before,after) {
     }
   }
 }
-module.exports = { registerIdentity, operational, historicalOperational, STATUSES, seaInclude, CARGO_SELECT, metadata, declared, contentSnapshot, allocationData, issues, present, receipt, getBill, history, createBill, updateBill, attach, verification, markMatched, verify, correction, confirmRelease, checkSeaClosure, checkKeys, transportChanged };
+module.exports = { registerIdentity, operational, historicalOperational, STATUSES, seaInclude, CARGO_SELECT, metadata, declared, contentSnapshot, allocationData, issues, present, receipt, getBill, history, createBill, updateBill, attach, transportChanged };

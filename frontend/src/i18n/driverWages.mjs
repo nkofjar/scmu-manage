@@ -1,0 +1,51 @@
+// Bonrate service tariffs use separate display keys; legacy payroll keys stay intact.
+export const driverServiceReasonKeys={
+ MISSING_SACK_QUANTITY:'Jumlah sak layanan belum tersedia.',MISSING_REGION:'Wilayah tarif layanan belum ditentukan.',MISSING_ACTUAL_WEIGHT:'Berat aktual total belum diisi.',MISSING_DATE:'Tanggal selesai belum diisi.',NO_MATCHING_TARIFF:'Belum ada tarif layanan yang sesuai wilayah dan jenis perhitungan ini.',AMBIGUOUS_TARIFF:'Ada lebih dari satu tarif layanan yang cocok; periksa master tarif.',MISSING_PRICE:'Harga layanan belum ditentukan.',AMOUNT_OUT_OF_RANGE:'Pendapatan layanan melebihi batas nominal.',
+ 'Harga upah belum ditetapkan':'Harga layanan belum ditentukan.','Hasil upah melebihi batas nominal':'Pendapatan layanan melebihi batas nominal.',
+};
+export const driverExpenseReasonKeys={
+ MISSING_SACK_QUANTITY:'Jumlah sak biaya operasional belum tersedia.',MISSING_REGION:'Wilayah tarif biaya operasional belum ditentukan.',MISSING_ACTUAL_WEIGHT:'Berat aktual total belum diisi.',MISSING_DATE:'Tanggal selesai belum diisi.',NO_MATCHING_TARIFF:'Belum ada tarif biaya operasional yang sesuai.',AMBIGUOUS_TARIFF:'Ada lebih dari satu tarif biaya operasional yang cocok; periksa master tarif.',MISSING_PRICE:'Harga biaya operasional belum ditentukan.',AMOUNT_OUT_OF_RANGE:'Biaya operasional melebihi batas nominal.',
+ 'Harga upah belum ditetapkan':'Harga biaya operasional belum ditentukan.','Hasil upah melebihi batas nominal':'Biaya operasional melebihi batas nominal.',
+};
+export const driverWagesEnglish = {
+ 'Biaya operasional':'Operational expense','Jenis perhitungan biaya operasional':'Operational expense calculation type','Biaya / nilai historis':'Expense / historical value',
+ 'Menghitung tarif biaya operasional…':'Calculating operational expense tariff…','Hasil tarif biaya operasional tidak tersedia.':'Operational expense tariff result unavailable.',
+ 'Jumlah sak biaya operasional belum tersedia.':'Operational expense sack quantity is unavailable.','Wilayah tarif biaya operasional belum ditentukan.':'Operational expense tariff region is not set.','Belum ada tarif biaya operasional yang sesuai.':'No matching operational expense tariff is available.','Ada lebih dari satu tarif biaya operasional yang cocok; periksa master tarif.':'More than one operational expense tariff matches; check the rate master.','Harga biaya operasional belum ditentukan.':'Operational expense price is not set.','Biaya operasional melebihi batas nominal.':'Operational expense exceeds the amount limit.',
+ 'Bonrate baru dicatat sebagai biaya operasional. Data pendapatan dan upah historis tetap sesuai catatan semula.':'New Bonrate records are operational expenses. Historical revenue and wages retain their original classification.',
+ 'Jenis perhitungan tarif':'Tariff calculation type','Nilai jasa / upah historis':'Service value / historical wage',
+ 'Jenis perhitungan layanan':'Service calculation type','Pendapatan layanan perusahaan':'Company service revenue','Menghitung tarif layanan…':'Calculating service tariff…','Hasil tarif layanan tidak tersedia.':'Service tariff result unavailable.','Wilayah tarif tersimpan':'Saved tariff region',
+ 'Jumlah sak layanan belum tersedia.':'Service sack quantity is unavailable.','Wilayah tarif layanan belum ditentukan.':'Service tariff region is not set.','Berat aktual total belum diisi.':'Total actual weight is not set.','Tanggal selesai belum diisi.':'Completion date is not set.','Belum ada tarif layanan yang sesuai wilayah dan jenis perhitungan ini.':'No service tariff matches this region and calculation type.','Ada lebih dari satu tarif layanan yang cocok; periksa master tarif.':'More than one service tariff matches; check the rate master.','Harga layanan belum ditentukan.':'Service price is not set.','Pendapatan layanan melebihi batas nominal.':'Service revenue exceeds the amount limit.',
+ 'Belum dipilih':'Not selected',
+ 'B/L serah terima':'Handover B/L','Daftar Serah Terima Barang':'Goods handover list',
+ 'Berat total (ton)':'Total weight (tonnes)','Berat total harus berupa angka desimal positif.':'Total weight must be a positive decimal number.',
+ 'Pilih kendaraan master milik sendiri yang aktif.':'Select an active own-fleet master vehicle.',
+ 'Pilih jenis trucking.':'Select a trucking type.','Pilih sopir master internal aktif.':'Select an active internal master driver.','Trucking luar tidak dapat menggunakan sopir internal.':'External trucking cannot use an internal driver.',
+ 'Kontainer serah terima':'Handover container','Menghitung upah…':'Calculating wage…','Area tarif':'Tariff area','Dalam kota':'Within city','Luar kota':'Outside city','Jumlah rit harus bilangan bulat positif.':'Trip count must be a positive integer.',
+ 'Lengkapi seluruh serah terima: pemilik, penerima, barang, tanggal aktual, dan kontainer terpilih.':'Complete all handovers: owner, recipient, goods, actual date and selected container.',
+ 'Jumlah sak belum tersedia':'Sack quantity is not available','Tanggal selesai belum ditetapkan':'Completion date is not set','Harga upah belum ditetapkan':'Wage price is not set','Hasil upah melebihi batas nominal':'The calculated wage exceeds the amount limit',
+ 'Satuan tarif':'Rate unit','Per rit':'Per trip','Per sak':'Per sack','Per ton':'Per tonne','sak':'sacks','Jumlah sak dari serah terima':'Sack count from handovers',
+ 'MISSING_SACK_QUANTITY':'No SAK quantity is available in the handover items.',
+
+ 'Kuantitas':'Quantity','Satuan':'Unit','Tarif per satuan':'Rate per unit',
+ 'MISSING_REGION':'Wage rate region is not set.','MISSING_ACTUAL_WEIGHT':'Total actual weight is not set.','MISSING_DATE':'Completion date is not set.','NO_MATCHING_TARIFF':'No wage rate matches this region and calculation type.','AMBIGUOUS_TARIFF':'More than one wage rate matches; check the rate master.','MISSING_PRICE':'Wage price is not set.','AMOUNT_OUT_OF_RANGE':'The calculated wage exceeds the amount limit.',
+ 'Kategori muatan':'Cargo category',
+ 'Campuran':'Mixed',
+ 'Tidak campuran':'Non-mixed',
+ 'Belum ditentukan':'Not determined',
+ 'Jenis perhitungan upah':'Wage calculation type',
+ 'Wilayah tarif':'Tariff region',
+ 'Wilayah tarif belum ditetapkan':'Wage rate region not set',
+ 'Upah sopir':'Driver wage',
+ 'ton':'tonnes',
+ 'rit':'trips',
+ 'Berat aktual total (kg)':'Total actual weight (kg)',
+ 'Hasil upah tidak tersedia.':'Wage calculation result unavailable.',
+ 'Muat ulang wilayah tarif':'Reload tariff regions',
+ 'Menghitung upah…':'Calculating wage…',
+ 'Hitung upah':'Calculate wage',
+ 'Campuran dan banyaknya pemilik atau serah terima tidak menambah upah. Satu perjalanan dalam kota lalu Semangga memakai wilayah tarif Semangga saja.':'Mixed cargo and the number of owners or handovers do not increase wages. A single trip within the city and then to Semangga uses only the Semangga wage rate region.',
+
+ 'Upah dihitung saat disimpan. Tarif yang belum tersedia tetap belum ditentukan, bukan Rp0. Bonrate terbit bukan berarti upah sudah dibayar.':'Wages are calculated when saved. Missing rates remain undetermined, not Rp0. An issued bonrate does not mean wages have been paid.',
+ 'Wilayah tarif lama belum ditetapkan; biarkan kosong untuk mempertahankannya.':'The legacy wage rate region is not set; leave this blank to preserve it.',
+ 'Wilayah penentu upah sopir, bukan harga layanan pelanggan. Jumlah rit atau ton dicatat pada pekerjaan.':'This region determines driver wages, not customer service prices. Trip or tonne quantities are recorded on the work.',
+};

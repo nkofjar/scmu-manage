@@ -1,0 +1,98 @@
+// Isolated actual-component checks: no env, real API, database or document access.
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {mkdtemp,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+const require=createRequire(new URL('../frontend/package.json',import.meta.url));
+const React=require('react'),{create,act}=require('react-test-renderer');
+const {createServer}=await import('../frontend/node_modules/vite/dist/node/index.js');
+const scratch=await mkdtemp(join(process.env.TMPDIR,'bl-page-split-'));
+const target=new URL('../frontend/src/pages/BL/BLPageSplit.jsx',import.meta.url);
+const fingerprint=async()=>{try{return createHash('sha256').update(await readFile(target)).digest('hex');}catch(e){if(e.code==='ENOENT')return null;throw e;}};
+const before=await fingerprint();
+const calls=[],received=[];let mounted,Component,LanguageProvider,props,sequence=0;
+let post=async()=>{throw Error('No POST fixture installed');},get=async()=>{throw Error('No GET fixture installed');};
+globalThis.__splitApi={get:async(...args)=>{calls.push(['get',...args]);assert.match(args[0],/^\/bl-imports\/[^/]+\/file$|^\/bl-imports\/batch\/[^/]+$/);if(args[0].endsWith('/file'))return {data:new Blob(['synthetic PDF fixture'],{type:'application/pdf'})};return get(...args);},post:async(...args)=>{calls.push(['post',...args]);assert.match(args[0],/^\/bl-imports\/batch\/[^/]+\/split$/);return post(...args);}};
+globalThis.__splitUser={id:'synthetic-user'};
+const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal;ReactDOM.createPortal=node=>node;
+globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener(){},removeEventListener(){}};
+const storage=new Map();globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
+globalThis.sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+globalThis.window={localStorage,sessionStorage,addEventListener(){},removeEventListener(){}};
+const {createServer:createHTTPServer}=await import('node:http');const hmrServer=createHTTPServer();
+const server=await createServer({configFile:false,envFile:false,root:fileURLToPath(new URL('../frontend',import.meta.url)),cacheDir:join(scratch,'vite'),esbuild:{jsx:'automatic'},plugins:[{name:'isolated-split-boundaries',enforce:'pre',resolveId(id){if(/(?:^|\/)api\/client(?:\.js)?$/.test(id))return '\0split-api';if(/(?:^|\/)context\/AuthContext(?:\.jsx)?$/.test(id))return '\0split-auth';},load(id){if(id==='\0split-api')return 'export default globalThis.__splitApi;';if(id==='\0split-auth')return 'export const useAuth=()=>({user:globalThis.__splitUser});';},configureServer(s){s.middlewares.use((req,res,next)=>{if(/^\/(api|uploads)\b/.test(req.url)){res.statusCode=403;res.end('Denied fixture boundary');}else next();});}}],server:{middlewareMode:true,hmr:{server:hmrServer},watch:null},appType:'custom'});
+const text=n=>typeof n==='string'?n:n?.children?.map(text).join('')||'';
+const button=label=>mounted.root.findAllByType('button').find(n=>text(n)===label);
+const input=label=>mounted.root.findByProps({'aria-label':label});
+const click=async label=>{const n=button(label);assert(n,'Missing '+label);assert(!n.props.disabled,'Disabled '+label);await act(async()=>n.props.onClick());};
+const change=async(n,value)=>act(async()=>n.props.onChange({target:{value,checked:value}}));
+const render=async(next={})=>{props={...props,...next};await act(async()=>{const node=React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(Component,props));if(mounted)mounted.update(node);else mounted=create(node,{createNodeMock:()=>({focus(){},querySelector:()=>null,querySelectorAll:()=>[],contains:()=>true})});});};
+const reset=async(extra={})=>{if(mounted)await act(async()=>mounted.unmount());mounted=null;await render({row:{id:'source-'+(++sequence),name:'synthetic.pdf',originalName:'synthetic.pdf',mimeType:'application/pdf',status:'READY',pageCount:6,...extra},disabled:false,remainingSlots:20,onSplit:documents=>received.push(documents)});};
+try{
+ ({LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx'));
+ if(before===null)assert.fail('Explicit PDF split UI is missing: staged PDF must offer Pisahkan PDF per B/L');
+ ({default:Component}=await server.ssrLoadModule('/src/pages/BL/BLPageSplit.jsx'));
+ const states=[];
+ await reset();await render({onStateChange:state=>states.push(state)});assert.deepEqual(states.at(-1),{locked:false,busy:false},'Parent receives initial source state');assert(button('Pisahkan PDF per B/L'),'Staged PDF has explicit split entry');
+ await click('Pisahkan PDF per B/L');
+ assert.equal(input('Halaman awal 1').props.value,'','Do not guess ranges');
+ assert.equal(mounted.root.findAllByType('input').filter(n=>n.props.type==='number').length,4,'At least two explicit groups');
+ assert(text(mounted.root).includes('Dokumen asli'));
+ assert.equal(calls.filter(c=>c[0]==='post').length,0,'Opening makes no mutation');
+ assert(button('Konfirmasi pemisahan').props.disabled,'No implicit consent');
+ for(const row of [{mimeType:'image/png',name:'photo.png',originalName:'photo.png'},{id:null},{saved:{billIds:[]}},{splitSource:{sessionId:'parent'}},{status:'SAVED'}]){await reset(row);assert(!button('Pisahkan PDF per B/L'),'Non-source/staged rows cannot split');}
+ await reset({mimeType:undefined});assert(button('Pisahkan PDF per B/L'),'PDF filename fallback');
+ console.log('PASS explicit staged-PDF entry, immutable source preview and empty page groups');
+ const fill=async(a='1',b='2',c='4',d='6')=>{await change(input('Halaman awal 1'),a);await change(input('Halaman akhir 1'),b);await change(input('Halaman awal 2'),c);await change(input('Halaman akhir 2'),d);};
+ const consent=()=>input('Saya memilih rentang halaman ini saja; halaman lain tidak dimasukkan dan PDF asli tetap disimpan.');
+ const response=(id=props.row.id,ranges=[{start:1,end:2},{start:4,end:6}])=>({sourceSessionId:id,sourcePageCount:6,documents:ranges.map((r,n)=>({id:id+'-child-'+n,originalName:'synthetic child.pdf',mimeType:'application/pdf',pageCount:r.end-r.start+1,documentType:'UNKNOWN',parser:'MANUAL_ONLY',fields:{},splitSource:{sessionId:id,startPage:r.start,endPage:r.end,pageCount:6}}))});
+ await reset();await click('Pisahkan PDF per B/L');await fill();
+ assert(text(mounted.root).includes('Halaman yang tidak dipilih tetap tersedia pada PDF asli.'),'Gaps are disclosed, not silently discarded');
+ await change(consent(),true);assert(!button('Konfirmasi pemisahan').props.disabled);
+ await change(input('Halaman akhir 1'),'4');assert.equal(consent().props.checked,false,'Changes revoke consent');await change(consent(),true);assert(button('Konfirmasi pemisahan').props.disabled,'Overlap denied');
+ for(const [a,b,c,d] of [['1.2','2','4','6'],['0','2','4','6'],['3','2','4','6'],['1','11','12','13'],['1','2','4','7']]){await fill(a,b,c,d);await change(consent(),true);const count=calls.length;await act(async()=>button('Konfirmasi pemisahan').props.onClick());assert.equal(calls.length,count,'Invalid ranges make no POST');}
+ await fill();await change(consent(),true);const stale=button('Konfirmasi pemisahan').props.onClick;await change(input('Halaman awal 2'),'3');await change(consent(),true);const count=calls.length;await act(async()=>stale());assert.equal(calls.length,count,'Retained pre-edit confirmation is rejected');
+ await fill();await change(consent(),true);await render({remainingSlots:1});assert(button('Konfirmasi pemisahan').props.disabled);await render({remainingSlots:20});
+ await click('Tambah rentang');assert.equal(mounted.root.findAllByType('input').filter(n=>n.props.type==='number').length,6);await click('Hapus rentang 3');
+ await change(consent(),true);const result=response();post=async()=>{assert.deepEqual(states.at(-1),{locked:true,busy:true},'Parent lock notification precedes POST');return {data:result};};const confirm=button('Konfirmasi pemisahan').props.onClick;const beforePosts=calls.filter(c=>c[0]==='post').length;
+ await act(async()=>{await Promise.all([confirm(),confirm()]);});
+ assert.equal(calls.filter(c=>c[0]==='post').length,beforePosts+1,'Double activation makes one POST');assert.deepEqual(calls.filter(c=>c[0]==='post').at(-1)[2],{ranges:[{start:1,end:2},{start:4,end:6}]});assert.deepEqual(received.at(-1),result.documents,'Parent receives unmodified staged DTOs, no business save');
+ console.log('PASS integer/overlap/length/capacity validation, gap acknowledgement, edit invalidation and one-shot staging');
+ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+ const prepare=async()=>{await reset();await click('Pisahkan PDF per B/L');await fill();await change(consent(),true);};
+ await prepare();const pending=deferred();post=()=>pending.promise;let request;const source=props.row.id;const cb=received.length;
+ await act(async()=>{request=button('Konfirmasi pemisahan').props.onClick();});await act(async()=>{pending.reject(Error('Synthetic transport uncertainty'));await request;});
+ assert(button('Konfirmasi pemisahan').props.disabled,'Uncertain split remains locked');await click('Tutup');await click('Pisahkan PDF per B/L');assert(button('Konfirmasi pemisahan').props.disabled,'Reopen cannot repeat POST');
+ const recovered=response(source);get=async url=>({data:url==='/bl-imports/batch/'+source?{...props.row,split:{pageCount:6,key:JSON.stringify([{start:1,end:2},{start:4,end:6}]),children:recovered.documents.map(({id})=>({id}))}}:recovered.documents.find(d=>url.endsWith('/'+d.id))});
+ const posts=calls.filter(c=>c[0]==='post').length;await click('Periksa hasil pemisahan');assert.equal(calls.filter(c=>c[0]==='post').length,posts,'Recovery is GET only');assert.equal(received.length,cb+1);assert.deepEqual(received.at(-1),recovered.documents);
+ console.log('PASS terminal uncertainty, reopen lock and source-manifest plus exact-child GET recovery');
+ for(const corrupt of [r=>({...r,sourceSessionId:'foreign'}),r=>({...r,documents:[r.documents[0],r.documents[0]]}),r=>({...r,documents:r.documents.map(d=>({...d,mimeType:'image/png'}))}),r=>({...r,documents:r.documents.map(d=>({...d,pageCount:9}))}),r=>({...r,documents:r.documents.map(d=>({...d,splitSource:{...d.splitSource,sessionId:'foreign'}}))})]){
+  await prepare();const cb=received.length;post=async()=>({data:corrupt(response())});await click('Konfirmasi pemisahan');assert.equal(received.length,cb,'Invalid success cannot replace source');assert(button('Konfirmasi pemisahan').props.disabled,'Malformed success is terminal uncertainty');
+ }
+ console.log('PASS fail-closed source/child identity, duplicate, MIME and page count validation');
+ await prepare();const late=deferred();post=()=>late.promise;const original=props.row;const lateResult=response();const cbLate=received.length;let lateRequest;await act(async()=>{lateRequest=button('Konfirmasi pemisahan').props.onClick();});const signal=calls.filter(c=>c[0]==='post').at(-1)[3].signal;
+ await render({row:{...original,id:'other-scope'}});await render({row:original});assert(signal.aborted,'Scope change aborts transport');await act(async()=>{late.resolve({data:lateResult});await lateRequest;});assert.equal(received.length,cbLate,'A to B to A late callback denied');
+ await click('Pisahkan PDF per B/L');assert(button('Konfirmasi pemisahan').props.disabled,'Scope roundtrip retains mutation lock');
+ await prepare();const retained=button('Konfirmasi pemisahan').props.onClick;await click('Tutup');const noPosts=calls.filter(c=>c[0]==='post').length;await act(async()=>retained());assert.equal(calls.filter(c=>c[0]==='post').length,noPosts,'Closed-dialog retained handler denied');
+ await prepare();const unmountPending=deferred();post=()=>unmountPending.promise;let unmountRequest;const unmountCB=received.length;await act(async()=>{unmountRequest=button('Konfirmasi pemisahan').props.onClick();});const unmountSignal=calls.filter(c=>c[0]==='post').at(-1)[3].signal;await act(async()=>mounted.unmount());mounted=null;await act(async()=>{unmountPending.resolve({data:response()});await unmountRequest;});assert(unmountSignal.aborted);assert.equal(received.length,unmountCB);
+ console.log('PASS scope roundtrip, retained close handler, unmount abort and stale-callback guards');
+ await prepare();const oldConfirm=button('Konfirmasi pemisahan').props.onClick;await click('Tutup');await click('Pisahkan PDF per B/L');await change(consent(),true);const beforeStale=calls.filter(c=>c[0]==='post').length;await act(async()=>oldConfirm());assert.equal(calls.filter(c=>c[0]==='post').length,beforeStale,'A prior-open retained handler cannot consume new consent');
+ await prepare();const retainedDisabled=button('Konfirmasi pemisahan').props.onClick;await render({disabled:true});await render({disabled:false});await change(consent(),true);const countDisabled=calls.filter(c=>c[0]==='post').length;await act(async()=>retainedDisabled());assert.equal(calls.filter(c=>c[0]==='post').length,countDisabled,'Disabled roundtrip invalidates old consent handler');
+ console.log('PASS dialog generation and disabled-roundtrip confirmation invalidation');
+ await prepare();post=async()=>{throw Error('synthetic uncertainty');};await click('Konfirmasi pemisahan');const recoverySource=props.row.id,recovery=response();const manifest={pageCount:6,key:JSON.stringify([{start:1,end:2},{start:4,end:6}]),children:recovery.documents.map(({id})=>({id}))};
+ for(const wrong of [{...props.row,id:'foreign',split:manifest},{...props.row,split:{...manifest,children:[manifest.children[0],manifest.children[0]]}},{...props.row,split:{...manifest,key:'invalid json'}},{...props.row,split:null}]){get=async()=>({data:wrong});const count=received.length;await click('Periksa hasil pemisahan');assert.equal(received.length,count);assert(button('Konfirmasi pemisahan').props.disabled);}
+ get=async url=>({data:url.endsWith('/'+recoverySource)?{...props.row,split:manifest}:{...recovery.documents[0],id:'foreign-child'}});await click('Periksa hasil pemisahan');assert(button('Konfirmasi pemisahan').props.disabled,'Wrong exact child GET remains locked');
+ const retainedRecovery=button('Periksa hasil pemisahan').props.onClick;await click('Tutup');await click('Pisahkan PDF per B/L');const getCount=calls.filter(c=>c[0]==='get').length;await act(async()=>retainedRecovery());assert.equal(calls.filter(c=>c[0]==='get').length,getCount,'Retained recovery from previous open denied');
+ console.log('PASS GET recovery rejects wrong source, malformed/duplicate manifest, missing outcome and wrong exact child');
+ await prepare();await render({row:{...props.row,split:{pageCount:6,key:manifest.key,children:manifest.children}}});assert(button('Periksa hasil pemisahan'),'Arriving authoritative split manifest exposes recovery');assert(button('Konfirmasi pemisahan').props.disabled,'Arriving authoritative split manifest locks an already mounted source');
+ await reset({split:manifest});await click('Pisahkan PDF per B/L');assert(button('Periksa hasil pemisahan'),'Restored source with manifest exposes GET recovery');
+ console.log('PASS restored and arriving source split manifests lock mutations');
+ await prepare();post=async()=>{throw Error('synthetic uncertainty');};await click('Konfirmasi pemisahan');const rememberedRow=props.row;await act(async()=>mounted.unmount());mounted=null;await render({row:rememberedRow});await click('Pisahkan PDF per B/L');assert(button('Konfirmasi pemisahan').props.disabled,'Remount retains uncertainty lock');
+ const recoveredRemount=response();get=async url=>({data:url.endsWith('/'+rememberedRow.id)?{...rememberedRow,split:{pageCount:6,key:manifest.key,children:recoveredRemount.documents.map(({id})=>({id}))}}:recoveredRemount.documents.find(d=>url.endsWith('/'+d.id))});
+ await render({onSplit:()=>{throw Error('synthetic parent refresh failure');}});const priorPost=calls.filter(c=>c[0]==='post').length;await click('Periksa hasil pemisahan');assert(button('Konfirmasi pemisahan').props.disabled);await render({onSplit:documents=>received.push(documents)});await click('Periksa hasil pemisahan');assert.equal(calls.filter(c=>c[0]==='post').length,priorPost,'Parent callback failure recovers by GET, not POST');
+ console.log('PASS remount lock and parent callback failure GET-only retry');
+ await prepare();const countMismatch=received.length;post=async()=>{const result=response();return {data:{...result,sourcePageCount:7,documents:result.documents.map(d=>({...d,splitSource:{...d.splitSource,pageCount:7}}))}};};await click('Konfirmasi pemisahan');assert.equal(received.length,countMismatch,'Known source page count must match response');assert(button('Konfirmasi pemisahan').props.disabled);
+ console.log('PASS source page count cannot contradict staged PDF metadata');
+}finally{if(mounted)await act(async()=>mounted.unmount());ReactDOM.createPortal=portal;await server.close();assert.equal(await fingerprint(),before,'Authored source changed during test: rerun');delete globalThis.__splitApi;delete globalThis.__splitUser;}

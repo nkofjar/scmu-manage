@@ -35,12 +35,12 @@ test('reason, staff authorization, confirmation and version are required before 
   }
   const { tx, bill, body } = store(); await assert.rejects(service.remove(tx, { id: 'x', role: 'CUSTOMER' }, bill.id, body), error => error.status === 403);
 });
-test('financial, processed driver, approval and shared-job dependencies are rechecked on deletion', async () => {
+test('financial, paid driver and shared-job dependencies are rechecked on deletion', async () => {
   const cases = [
-    ['INVOICE', ({ job }) => job.invoices.push({ status: 'PENDING' })], ['CHARGE', ({ job }) => job.charges.push({ status: 'PROPOSED' })],
-    ['PAYMENT', ({ job }) => job.payments.push({ reference: 'payment' })], ['DRIVER_BON', ({ bill }) => bill.registerData.driverBons = [{ status: 'ASSIGNED' }]],
+    ['INVOICE', ({ job }) => job.invoices.push({ status: 'PENDING' })],
+    ['PAYMENT', ({ job }) => job.payments.push({ reference: 'payment' })],
     ['DRIVER_BON', ({ bill }) => bill.registerData.driverBons = [{ status: 'CANCELLED', paymentStatus: 'PAID' }]],
-    ['APPROVAL', ({ job }) => job.approvals.push({ status: 'SUBMITTED' })], ['SHARED_JOB', ({ job }) => job._count.seaBills = 2],
+    ['SHARED_JOB', ({ job }) => job._count.seaBills = 2],
     ['BOOK_PAID', ({ bill }) => bill.registerData.register.billingStatus = 'PAID'], ['PROCESSED', ({ job }) => job.status = 'CLOSED'],
   ];
   for (const [code, change] of cases) {
@@ -49,9 +49,22 @@ test('financial, processed driver, approval and shared-job dependencies are rech
     await assert.rejects(service.remove(state.tx, state.user, state.bill.id, state.body), error => error.status === 409); assert.equal(state.audit.length, 0); assert.equal(state.bill.version, 1);
   }
 });
+test('recorded costs/revenue and historical approvals do not block soft trash or change stored financial history', async () => {
+  for (const status of ['PROPOSED', 'SUBMITTED', 'APPROVED', 'REJECTED']) {
+    const { tx, bill, job, user, body } = store();
+    job.charges = ['COST', 'REVENUE'].map(kind => ({ id: kind, jobId: job.id, kind, status, payments: [], invoiceItem: null, tariffSnapshot: { approvalPolicy: 'NONE' } }));
+    job.approvals = [{ id: 'old-approval', status: 'SUBMITTED' }, { id: 'old-approved', status: 'APPROVED' }];
+    bill.registerData.driverBons = [{ id: 'old-bon', status: 'COMPLETED' }];
+    const original = structuredClone({ job, files: bill.files, containers: bill.containers, document: bill.document, bons: bill.registerData.driverBons });
+    assert.equal((await service.context(tx, user, bill.id)).canDelete, true);
+    await service.remove(tx, user, bill.id, body);
+    assert(bill.registerData.trash);
+    assert.deepEqual({ job, files: bill.files, containers: bill.containers, document: bill.document, bons: bill.registerData.driverBons }, original);
+  }
+});
 test('cancelled invoice, rejected charge and unpaid draft bon are retained; archived state is restored exactly', async () => {
   const { tx, bill, user, body, job } = store();
-  job.invoices.push({ status: 'CANCELLED' }); job.charges.push({ status: 'REJECTED' }); bill.registerData.driverBons = [{ status: 'DRAFT' }];
+  job.invoices.push({ status: 'CANCELLED' }); job.charges.push({ jobId: job.id, status: 'REJECTED', payments: [], invoiceItem: null }); bill.registerData.driverBons = [{ status: 'DRAFT' }];
   const archivedAt = new Date('2026-10-01T00:00:00Z'); bill.archivedAt = archivedAt; bill.archivedById = 'original';
   bill.registerData.archivedAt = archivedAt.toISOString();
   await service.remove(tx, user, bill.id, body); const result = await service.restore(tx, user, bill.id, { version: 2, confirmed: true });

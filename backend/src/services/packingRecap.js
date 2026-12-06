@@ -14,7 +14,9 @@ async function invalidateShared(tx,user,bill){
  }
 }
 function summarize(bills,number){
- fail(bills.length&&bills.length<=40,'Pilih maksimal 40 B/L.');const first=bills[0];
+ fail(bills.length&&bills.length<=40,'Pilih maksimal 40 B/L.');
+ for(const bill of bills)require('./internalPacking').assertLegacyPublication(bill);
+ const first=bills[0];
  if(bills.length>1)fail(first.journeyId&&bills.every(b=>b.journeyId===first.journeyId)||first.voyageId&&bills.every(b=>b.voyageId===first.voyageId&&b.vesselId===first.vesselId),'Untuk rekap beberapa B/L, tautkan semuanya ke master kapal dan periode voyage yang sama.');
  const rows=[];const details=[];const warnings=[];
  for(const bill of bills){
@@ -44,7 +46,7 @@ function summarize(bills,number){
 }
 async function read(tx,selection,number){
  fail(Array.isArray(selection)&&selection.length&&selection.length<=40&&selection.every(r=>r&&typeof r.id==='string'&&r.id.length<=100&&Number.isInteger(r.version)&&r.version>0)&&new Set(selection.map(r=>r.id)).size===selection.length,'Pilih B/L beserta versi terbaru.');
- const bills=[];for(const row of [...selection].sort((a,b)=>a.id.localeCompare(b.id))){const bill=await require('./blRegister').get(tx,row.id);await require('./seaBills').getBill(tx,bill.jobId,bill.id,row.version);fail(!bill.archivedAt&&!bill.registerData?.archivedAt,'B/L diarsipkan: hanya baca.',409);bills.push(bill);}
+ const bills=[];for(const row of [...selection].sort((a,b)=>a.id.localeCompare(b.id))){const bill=await require('./blRegister').get(tx,row.id);await require('./internalPacking').assertLegacyJourneyPublication(tx,bill);await require('./seaBills').getBill(tx,bill.jobId,bill.id,row.version);fail(!bill.archivedAt&&!bill.registerData?.archivedAt,'B/L diarsipkan: hanya baca.',409);bills.push(bill);}
  return {bills,data:summarize(bills,text(number??`RPL-SCMU-${new Date().getUTCFullYear()}-${randomUUID().slice(0,8).toUpperCase()}`,'Nomor rekap',100))};
 }
 async function workbook(data){

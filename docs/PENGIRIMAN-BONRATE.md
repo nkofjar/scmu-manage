@@ -1,21 +1,15 @@
-# Pengiriman, dokumen, dan bonrate sopir
+# Pengiriman, serah terima dan Bonrate
 
-Satu pengiriman menjadi wadah pekerjaan dan dokumen; nomor/file B/L boleh menyusul. Alur bertahap dijelaskan di [ALUR-DOKUMEN-BERTAHAP.md](ALUR-DOKUMEN-BERTAHAP.md). Detailnya terdiri dari Ringkasan, Dokumen, Packing List & Rekap, Bonrate Sopir, serta Biaya & Riwayat. Tab Kontainer & Bongkar telah digabung ke alur ini. Tautan lama `?tab=containers` membuka Ringkasan; `?tab=unloading` membuka Packing List & Rekap.
+Alur aktif: **Pengiriman/impor → B/L dan kontainer → serah terima aktual → simpan Bonrate → cetak Surat Jalan Mobil**. Panduan lengkap: [CURRENT-WORKFLOW](CURRENT-WORKFLOW.md).
 
-Identitas kontainer (nomor, ukuran, segel) terlihat pada Ringkasan dan dikoreksi melalui Ubah data → Kontainer dalam B/L. Perubahan tetap memakai versi data dan aturan revisi B/L. Rincian operasional lama tetap tersimpan; editor baru tidak menghapusnya. Kontainer yang dipakai bon aktif harus dilepaskan atau dikoreksi pada bon tersebut sebelum nomor kontainernya diganti/dihapus.
+Pengiriman induk mengelompokkan kapal/voyage/periode, B/L dan dokumen bersama. Detail B/L hanya menampilkan sumber/pekerjaan terkait B/L terpilih. Dokumen dapat menyusul; lampiran bukti serah terima opsional. Rincian penerima, tujuan, barang dan bukti berada dalam Daftar Serah Terima Barang yang sama.
 
-Unggah B/L, PL mitra, Berita Acara, bonrate, atau dokumen pendukung melalui tab Dokumen. Unggahan PL mitra langsung tersedia di Kelola Packing List, tanpa mengunggah file yang sama lagi. PL SCMU dan rekapan tetap bisa dibuat dari PL mitra, Berita Acara, atau Input manual. Pemeriksaan barang dicatat dari lembar pemeriksaan PL SCMU. Pengingat pada daftar pengiriman memakai status pemeriksaan tersebut, bukan formulir bongkar lama.
+Satu pekerjaan dapat memiliki beberapa penerima dan kontainer tetapi tetap satu Bonrate/nilai. Cetak ulang bukan pekerjaan baru. Tidak ada tahap submit/verify, kuota direktur atau payroll sebagai syarat cetak. Validasi server, ownership sumber dan penguncian dokumen terbit tetap berlaku.
 
-## Bonrate
+INTERNAL memerlukan karyawan internal aktif dan kendaraan OWN yang memenuhi klasifikasi/perusahaan; EXTERNAL memakai master sopir/kendaraan luar yang memenuhi syarat atau manual, tidak otomatis berarti vendor. Pilihan tipe eksplisit, bukan auto-classification histori.
 
-Bonrate sementara dimaknai sebagai catatan penugasan/ritase sopir, dengan nominal opsional. Definisi dan format dokumen perusahaan masih dapat disesuaikan. Satu B/L dapat memiliki beberapa bon; masing-masing mencatat nomor otomatis atau manual, tanggal, sopir, kendaraan, asal/tujuan, jumlah rit, ringkasan muatan, instruksi, catatan, serta pilihan kontainer dan lampiran.
+Nilai baru adalah biaya operasional `OPERATIONAL_EXPENSE` dengan `expenseSnapshot` server dan satu charge `COST` per pekerjaan, bukan pendapatan atau payroll. Tarif jual tidak dipakai untuk mengisi biaya yang belum diketahui. Biaya tambahan ditulis terpisah pada B/L dengan komponen eksplisit (makan staf/sopir, KP3, karantina, kendaraan/kas eksternal, forklift/alat berat, pengawalan, lainnya); komponen tidak mengganti kategori biaya umum. Konsolidasi pengiriman baca saja.
 
-Alur status: Draf → Ditugaskan → Dalam perjalanan → Selesai. Bon aktif dapat dibatalkan dengan alasan. Bon batal hanya baca. Setelah selesai, identitas penugasan dikunci; catatan, lampiran, nominal dan catatan pembayaran masih dapat diperbarui. Penyelesaian memerlukan tanggal selesai. Catatan sudah dibayar memerlukan nominal dan tanggal pembayaran. Pencatat dan waktu perubahan berasal dari server serta masuk riwayat B/L.
+Rekap PDF/Excel mengutamakan biaya pekerjaan + tambahan per B/L/jenis. Pekerjaan multi-kontainer dihitung sekali. Harga belum diketahui tetap kosong dengan alasan, bukan nol; total merupakan subtotal nominal tercatat yang diketahui, bukan pembayaran. Biaya bersama lama ditampilkan dengan subtotal tersendiri di luar total utama dan tidak dialokasikan otomatis. `COMPANY_REVENUE`/`revenueSnapshot`, snapshot upah lama, relasi invoice/payment/upah dan PDF tersimpan dipertahankan. Pendapatan historis dan keuangan umum tersedia terpisah, bukan laporan akhir biaya operasional.
 
-Menyimpan nominal dan status pembayaran bon tidak membuat transaksi keuangan. Setelah bon selesai, tindakan Ajukan biaya mengirim nominal satu kali ke persetujuan direktur melalui alur biaya yang sudah ada. Nominal dikunci setelah pengajuan. Pembayaran tidak dibuat otomatis.
-
-Lampiran dapat dipilih dari dokumen pada B/L yang sama; kategori Bonrate sopir tersedia saat unggah. Menghapus file melepaskan tautan lampiran dan meninggalkan pemberitahuan pada bon serta riwayat penghapusan. Penugasan dan catatan pembayaran tetap dipertahankan. Bon pada pengiriman arsip atau job ditutup hanya baca. Hanya Admin/Super Admin dapat mengaksesnya.
-
-## Verifikasi
-
-`npm.cmd test` dari backend mencakup validasi, transisi status, pencatatan pembayaran, otorisasi, versi, arsip, serta pelepasan lampiran. `node scripts/test-driver-bons-browser.mjs` menggunakan demo terisolasi dan membuat/membersihkan data uji sendiri. Skrip memeriksa alur desktop/ponsel, editor B/L, detail modal, lampiran, serta tidak adanya transaksi keuangan otomatis.
+[Demo/restart](DEMO.md) · [Pengujian aman](../README.md#pengujian-saat-ini) · [Audit cleanup](CODE-CLEANUP.md).

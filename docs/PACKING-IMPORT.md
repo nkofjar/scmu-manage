@@ -1,4 +1,12 @@
+> **HISTORIS — bukan panduan operasional saat ini.** Dokumen ini merekam implementasi/pengujian terdahulu; nama menu, API, aturan direktur/jatah/payroll, perintah setup dan hasil tes di bawah tidak membuktikan fitur aktif atau hasil checkout sekarang. Jangan jalankan prosedur/migrasi/seed/tes live dari catatan ini tanpa verifikasi dan izin terpisah. Gunakan [CURRENT-WORKFLOW](CURRENT-WORKFLOW.md), [CODE-CLEANUP](CODE-CLEANUP.md), dan [README](../README.md). Restart rutin menggunakan runtime-only, bukan SkipSeed.
+
 # Impor Packing List mitra dan Kepala Packing List SCMU
+
+## Kontrak pengganti: PL sebagai rincian independen
+
+Alur aktif terbaru adalah **PL mitra opsional atau data B/L/manual → PL per B/L dalam template PACKING LIST KANTOR C → gabungkan menjadi PL kapal**. Kolom Packing List pada tabel B/L menempatkan Upload dan Hapus per lampiran dengan konfirmasi; penghapusan bukan penghapusan B/L. B/L tanpa PL mitra tetap dapat dibuatkan PL dan ikut gabungan. B/L bukan pembanding isi PL mitra: tidak ada pemeriksaan kesamaan kontainer, segel, jumlah atau identitas antara B/L dan PL. Rincian mengikuti sumber PL bila tersedia, atau sumber B/L/manual bila tidak ada lampiran mitra; konteks kapal/voyage mengikuti pengiriman. File mitra parsial/tidak terbaca tidak otomatis diganti data B/L. File asli yang masih dirujuk histori, metadata dan koreksi historis tetap dilindungi. Bantuan AI eksternal belum aktif.
+
+Status pembacaan adalah **Siap dibuat PL** atau **Ada bagian belum terbaca**. Hasil parsial dapat dilihat sebagai draf tetapi tidak diterbitkan sebagai PL final lengkap. File tersimpan dibaca ulang hanya melalui **Baca ulang PL**, bukan saat dibuka. XLSX format yang didukung dibaca otomatis; PDF/gambar tetap asli tanpa klaim OCR. Sumber identik tidak dihitung dua kali saat gabungan; rincian berbeda dengan nomor kontainer sama tetap dipertahankan. Bagian di bawah merupakan referensi historis dan tidak menetapkan wizard/pemeriksaan sebagai syarat alur baru.
 
 `KANTOR C.xlsx` adalah referensi keluaran internal SCMU. Berkas Excel dari mitra menjadi sumber transkripsi dan tetap disimpan terpisah dari dokumen internal yang dihasilkan.
 

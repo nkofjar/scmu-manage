@@ -20,7 +20,14 @@ async function registerQuery(tx,query={}) {
  if(query.month){
   fail(typeof query.month==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(query.month),'Month must be YYYY-MM');
   const start=new Date(`${query.month}-01T00:00:00.000Z`);const end=new Date(start);end.setUTCMonth(end.getUTCMonth()+1);
-  and.push({OR:[{registerData:{path:['register','arrivalDate'],gte:start.toISOString(),lt:end.toISOString()}},{AND:[{registerData:{path:['register','arrivalDate'],equals:Prisma.AnyNull}},{createdAt:{gte:start,lt:end}}]}]});
+  const meaning={registerData:{path:['register','dateMeaning'],equals:'VESSEL'}};
+  const legacyDates={OR:[{registerData:{path:['register','arrivalDate'],gte:start.toISOString(),lt:end.toISOString()}},{AND:[{registerData:{path:['register','arrivalDate'],equals:Prisma.AnyNull}},{createdAt:{gte:start,lt:end}}]}]};
+  // Explicit null branch retains historical records with no dateMeaning: SQL NOT
+  // on a missing JSON path alone does not include them.
+  and.push({OR:[
+   {AND:[{journeyId:{not:null}},meaning,{journey:{is:{arrivalDate:{gte:start,lt:end}}}}]},
+   {AND:[{OR:[{journeyId:null},{registerData:{path:['register','dateMeaning'],equals:Prisma.AnyNull}},{registerData:{path:['register','dateMeaning'],not:'VESSEL'}}]},legacyDates]}
+  ]});
  }
  const from=calendarDate(query.dateFrom,'Date from');const to=calendarDate(query.dateTo,'Date to');
  fail(!from||!to||from<=to,'Date to must not precede date from');

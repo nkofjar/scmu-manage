@@ -7,7 +7,7 @@ const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal; ReactDOM.creat
 globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener(){},removeEventListener(){}};
 globalThis.localStorage={getItem:key=>key==='scmu_user'?JSON.stringify({name:'Admin',role:'ADMIN'}):null,setItem(){},removeItem(){}};
 globalThis.window={localStorage,location:{href:'http://localhost'},addEventListener(){},removeEventListener(){}};
-const server=await createServer({root:fileURLToPath(new URL('../../../',import.meta.url)),server:{middlewareMode:true,hmr:{port:0}},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
+const server=await createServer({root:fileURLToPath(new URL('../../../',import.meta.url)),envFile:false,server:{middlewareMode:true,hmr:{port:0}},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
 let mounted; const text=node=>typeof node==='string'?node:(node?.children||[]).map(text).join('');
 try {
  const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
@@ -34,25 +34,16 @@ try {
  await act(async()=>button('Nonaktifkan').props.onClick()); await act(async()=>button('Konfirmasi').props.onClick());
  assert.deepEqual(calls.filter(c=>c[0]==='put').at(-1)[2],{isActive:false,version:2});
  await act(async()=>mounted.unmount()); mounted=null; rows.length=0;
- const {default:Goods}=await server.ssrLoadModule('/src/pages/Masters/GoodsTypes.jsx'); await mount(Goods); await act(async()=>button('Tambah jenis barang').props.onClick());
- assert(input('Berbahaya')); assert(input('Mudah rusak')); await act(async()=>button('Batal').props.onClick());
+ const {default:Tariffs}=await server.ssrLoadModule('/src/pages/BL/JPTTariffs.jsx');
+  const {default:OperatingCosts}=await server.ssrLoadModule('/src/pages/Masters/OperatingCosts.jsx'); await mount(OperatingCosts);
+  await act(async()=>button('Tambah jenis biaya operasional').props.onClick());
+ assert.deepEqual(mounted.root.findByType('form').findAll(n=>['input','select','textarea'].includes(n.type)).map(n=>n.props['aria-label']),['Nama biaya','Kategori','Jenis muatan','Harga satuan']);assert(!input('Kode'));assert(!input('Satuan standar'));
  await act(async()=>mounted.unmount()); mounted=null;
- const {default:Tariffs}=await server.ssrLoadModule('/src/pages/Operations/TariffCosts.jsx'); await mount(Tariffs);
- await act(async()=>button('Jenis biaya operasional').props.onClick()); await act(async()=>button('Tambah jenis biaya').props.onClick());
- assert(input('Kode')); assert.deepEqual(input('Satuan standar').findAllByType('option').map(n=>n.props.value),['BL','CONTAINER','RIT','TON','DAY']);
- await act(async()=>mounted.unmount()); mounted=null;
- const tariffRow={id:'tariff',version:4,code:'SERVICE',description:'Layanan',category:'OTHER',unit:'TON',unitPrice:'1200',currency:'IDR',enabled:true,confirmationRequired:false,vatIncluded:false,routeId:'route',operatingCostTypeId:'cost',ownershipType:'OWN',createdAt:'2026-11-01',route:{id:'route'}};
+ const tariffRow={id:'tariff',version:4,code:'SERVICE',description:'Layanan',category:'OTHER',cargoType:'Semen curah',routeOrigin:'Port',routeDestination:'Depot',carrierName:'Legacy carrier',vatRate:'1.1',notes:'Keep history',size:'21',unit:'TON',unitPrice:'1200',currency:'IDR',enabled:true,confirmationRequired:false,vatIncluded:false,routeId:'route',operatingCostTypeId:'cost',ownershipType:'OWN',createdAt:'2026-11-01',route:{id:'route'}};
  api.get=async url=>({data:{data:url.startsWith('/routes')?[{id:'route',name:'Gudang',isActive:true}]:url.startsWith('/operating-cost-types')?[{id:'cost',name:'Bongkar',isActive:true}]:[tariffRow]}});
  api.put=async(url,body)=>{calls.push(['tariff',url,body]);return {data:{...tariffRow,...body,version:5}};};
- const {TariffForm}=await server.ssrLoadModule('/src/pages/BL/JPTTariffs.jsx');
- await mount(()=>React.createElement(TariffForm,{initial:tariffRow,onSaved(){},onCancel(){}}));
- assert.deepEqual(input('Satuan').findAllByType('option').map(n=>n.props.value),['BL','CONTAINER','RIT','TON','DAY']);
- assert(input('Rute pengantaran')); assert(input('Jenis biaya operasional')); assert(input('Kepemilikan'));
- await act(async()=>mounted.root.findByType('form').props.onSubmit({preventDefault(){}}));
- const payload=calls.find(c=>c[0]==='tariff')[2]; assert.equal(payload.version,4); assert.equal(payload.routeId,'route');
- for(const key of ['id','createdAt','route'])assert(!(key in payload),'tariff payload allowlist '+key);
- assert(mounted.root.findAllByType('button').find(n=>n.props.type==='submit').props.disabled,'committed tariff save cannot be resent when refresh fails');
- await act(async()=>mounted.unmount()); mounted=null;
+ const {default:ShippingRouteForm}=await server.ssrLoadModule('/src/pages/Masters/ShippingRouteForm.jsx');
+ assert.equal(typeof ShippingRouteForm,'function','active five-field route form replaces dormant compatibility editor');
  api.get=async()=>{if(fail){fail=false;throw Error('Tariff refresh failed');}return {data:{data:[tariffRow]}};};
  await mount(Tariffs);
  await act(async()=>button('Ubah').props.onClick()); fail=true;
@@ -60,5 +51,15 @@ try {
  assert(text(mounted.toJSON()).includes('Tariff refresh failed')); assert(button('Ubah').props.disabled);
  assert.equal(mounted.root.findAllByType('form').length,0); await act(async()=>button('Muat ulang').props.onClick());
  assert(!text(mounted.toJSON()).includes('Tariff refresh failed')); assert(!button('Ubah').props.disabled);
- console.log('PASS route/goods managers, allowlisted edit/version, cancellation/deactivate, refresh-only recovery, integrated cost master and scoped tariff form');
+ await act(async()=>mounted.unmount()); mounted=null;
+ const {default:ServiceCatalog}=await server.ssrLoadModule('/src/pages/BL/JPTTariffs.jsx');
+ api.get=async url=>({data:{data:url.startsWith('/jpt-tariffs')?[tariffRow]:url.startsWith('/routes')?[{id:'route',name:'Named route',isActive:true}]:[]}});
+ await mount(ServiceCatalog);
+ assert(mounted.root.findAllByType('th').some(n=>text(n)==='Jenis muatan'),'service table cargo column');assert(mounted.root.findAllByType('th').some(n=>text(n)==='Tujuan'),'service table destination column');
+ assert(text(mounted.toJSON()).includes('Semen curah'));assert(text(mounted.toJSON()).includes('Depot'),'explicit service destination visible');
+ await act(async()=>input('Cari rute pengiriman').props.onChange({target:{value:'semen curah'}}));assert(text(mounted.toJSON()).includes('Depot'),'cargo text search retains destination match');await act(async()=>input('Cari rute pengiriman').props.onChange({target:{value:''}}));
+ const remove=button('Hapus');assert(remove,'service price has Hapus');await act(async()=>remove.props.onClick());assert(text(mounted.toJSON()).includes('Riwayat tetap dipertahankan'));await act(async()=>button('Batal').props.onClick());
+ const deleted=[];api.delete=async(url,config)=>{deleted.push([url,config]);tariffRow.enabled=false;tariffRow.version=5;return {data:tariffRow};};
+ await act(async()=>button('Hapus').props.onClick());await act(async()=>button('Konfirmasi').props.onClick());assert.deepEqual(deleted,[['/jpt-tariffs/tariff',{data:{version:4}}]]);assert.equal(tariffRow.enabled,false,'safe delete disables, not destroys, historical service record');
+ console.log('PASS route/goods managers, allowlisted edit/version, historical service preservation, embedded cost master, scoped cargo/route table, safe service delete and refresh-only recovery');
 } finally { if(mounted)await act(async()=>mounted.unmount());await server.close();ReactDOM.createPortal=portal; }

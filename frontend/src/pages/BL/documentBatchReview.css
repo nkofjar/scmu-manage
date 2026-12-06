@@ -1,0 +1,15 @@
+.batch-review-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.batch-review-original, .batch-review-form { min-width: 0; }
+.batch-review-original { position: sticky; top: 0; }
+.batch-review-tabs { display: none; }
+.batch-review-tabs button { padding: .65rem 1rem; border-bottom: 2px solid transparent; }
+.batch-review-tabs button[aria-selected="true"] { border-color: currentColor; font-weight: 600; }
+.batch-review-tabs button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 767px) {
+  [data-review-navigation] > label { flex-basis: 100%; }
+  .batch-review-layout { display: block; }
+  .batch-review-original { position: static; }
+  .batch-review-tabs { display: flex; gap: .5rem; margin-bottom: 1rem; border-bottom: 1px solid #71717a; }
+  .batch-review-layout[data-mobile-panel="form"] .batch-review-original,
+  .batch-review-layout[data-mobile-panel="original"] .batch-review-form { display: none; }
+}

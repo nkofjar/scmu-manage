@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {mkdtemp,rm} from 'node:fs/promises';
+import path from 'node:path';
+import {homedir} from 'node:os';
+const require=createRequire(new URL('../frontend/package.json',import.meta.url));
+const React=require('react'),{create,act}=require('react-test-renderer');
+const {createServer}=await import(pathToFileURL(path.join(path.dirname(require.resolve('vite/package.json')),'dist/node/index.js')).href);
+const scratch=await mkdtemp(path.join(homedir(),'AppData/Local/hermes/cache/scratch/document-tools-'));
+globalThis.document={documentElement:{}};globalThis.localStorage={getItem:()=>null,setItem(){}};globalThis.window={addEventListener(){},removeEventListener(){}};
+let calls=[];globalThis.__previewAPI={get:async url=>{calls.push(url);return {data:new Blob(['synthetic-image'],{type:'image/png'})};}};
+const server=await createServer({configFile:false,envFile:false,root:fileURLToPath(new URL('../frontend',import.meta.url)),cacheDir:path.join(scratch,'vite'),esbuild:{jsx:'automatic'},server:{middlewareMode:true,hmr:false},appType:'custom',plugins:[{name:'preview-fixture',enforce:'pre',resolveId(id){if(/(?:^|\/)api\/client(?:\.js)?$/.test(id))return '\0api';},load(id){if(id==='\0api')return 'export default globalThis.__previewAPI';}}]});
+let mounted;
+const text=n=>typeof n==='string'?n:(Array.isArray(n)?n:n?.children||[]).map(text).join('');
+try{
+ const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
+ const {default:Preview}=await server.ssrLoadModule('/src/components/jpt/DocumentPreview.jsx');
+ const tree=endpoint=>React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(Preview,{endpoint,name:endpoint}));
+ await act(async()=>{mounted=create(tree('/synthetic/a'));});
+ const button=label=>mounted.root.findAllByType('button').find(n=>text(n)===label);
+ assert(button('Putar dokumen'),'Image original offers rotation without editing original bytes');
+ await act(async()=>button('Putar dokumen').props.onClick());
+ assert(mounted.root.findByType('img').props.style.transform.includes('90deg'));
+ const zoom=mounted.root.findByProps({'aria-label':'Zoom dokumen'});
+ await act(async()=>zoom.props.onChange({target:{value:'150'}}));
+ assert(mounted.root.findByType('img').props.style.transform.includes('1.5'));
+ await act(async()=>mounted.update(tree('/synthetic/b')));
+ const img=mounted.root.findByType('img');assert(img.props.style.transform.includes('0deg'));assert(img.props.style.transform.includes('1)'));
+ assert.deepEqual(calls,['/synthetic/a','/synthetic/b']);
+ console.log('PASS image rotation/zoom are presentation-only and reset on source change; zero mutations');
+}finally{if(mounted)await act(async()=>mounted.unmount());await server.close();await rm(scratch,{recursive:true,force:true});delete globalThis.__previewAPI;}

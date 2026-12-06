@@ -1,5 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const packing=require('../src/services/voyagePacking'),journeys=require('../src/services/journeys'),overview=require('../src/services/journeyOverview');
+const {attachPartner}=require('./helpers/voyagePartnerDocumentFixture');
 function fixture(){
  const journey={id:'journey',number:'PGR-1',version:1,vesselName:'KM UJI',voyageNumber:'10',period:'2026-11',destination:'Merauke',data:{keep:true},files:[]};
  const bills=[1,2].map(n=>({id:'b'+n,journeyId:journey.id,jobId:'job'+n,version:1,contentVersion:1,billNumber:'BL'+n,vesselName:journey.vesselName,voyageNumber:journey.voyageNumber,portOfDischarge:journey.destination,packages:100,shipperName:'Sender',consigneeName:'Receiver',containers:[{number:'CONT'+n,seal:'SEAL'}],files:[],allocations:[],shipment:{mode:'SEA',status:'PENDING'},registerData:{register:{packageUnit:'SAK'},containers:[{number:'CONT'+n,seal:'SEAL',size:'20',goodsDescription:'Rice'}]}}));
@@ -21,20 +22,19 @@ test('journey list packing status is DRAFT until publication and SAVED immediate
 });
 
 function partner(bill){
- bill.files.push({id:'pl',filename:'partner.xlsx',originalName:'Partner.xlsx',category:'PACKING_LIST'});
- bill.registerData.operational={packing:{status:'CONFIRMED',sourceFileIds:['pl'],groups:[{id:'group',containerNumber:'CONT1',sourceFileId:'pl',recipientName:'Shop',recipientAddress:'Address',items:[{id:'item',description:'Rice',packages:7,packageUnit:'SAK'}]}]}};
+ attachPartner(bill,{originalName:'Partner.xlsx'});bill.registerData.operational={packing:{headerNumber:null}};
 }
 test('published recap becomes CHANGED for membership, versions, cargo, source files and journey metadata without rewriting saved output',async()=>{
  const changes={
   added:f=>f.bills.push({...structuredClone(f.bills[1]),id:'b3',billNumber:'BL3'}),
   removed:f=>f.bills.pop(),trashed:f=>f.bills[0].registerData.trash={deletedAt:'2026-11-01'},archived:f=>f.bills[0].archivedAt='2026-11-01',
-  version:f=>f.bills[0].version++,contentVersion:f=>f.bills[0].contentVersion++,cargo:f=>f.bills[1].registerData.containers[0].goodsDescription='Cement',quantity:f=>f.bills[0].packages=101,
-  consignee:f=>f.bills[0].consigneeName='New receiver',seal:f=>f.bills[0].containers[0].seal='NEW',
-  partner:f=>f.bills[0].registerData.operational.packing.groups[0].recipientAddress='New address',
-  item:f=>f.bills[0].registerData.operational.packing.groups[0].items[0].packages=8,
+  version:f=>f.bills[0].version++,contentVersion:f=>f.bills[1].contentVersion++,cargo:f=>f.bills[1].registerData.containers[0].goodsDescription='Cement',quantity:f=>f.bills[1].packages=101,
+  consignee:f=>f.bills[1].consigneeName='New receiver',seal:f=>f.bills[1].containers[0].seal='NEW',
+  partner:f=>f.bills[0].registerData.partnerPackingDocument.groups[0].recipientAddress='New address',
+  item:f=>f.bills[0].registerData.partnerPackingDocument.groups[0].items[0].packages=8,
   source:f=>f.bills[0].files.find(file=>file.id==='pl').filename='replacement.xlsx',
-  unconfirmed:f=>f.bills[0].registerData.operational.packing.status='DRAFT',
-  remapped:f=>f.bills[0].registerData.operational.packing.groups[0].containerNumber='OTHER',
+  partial:f=>f.bills[0].registerData.partnerPackingDocument.status='PARTIAL',
+  sourceContainer:f=>f.bills[0].registerData.partnerPackingDocument.groups[0].containerNumber='OTHER',
   period:f=>f.journey.period='2026-12',destination:f=>f.journey.destination='Jayapura',
   departure:f=>f.journey.departureDate='2026-11-02',arrival:f=>f.journey.arrivalDate='2026-11-03',notes:f=>f.journey.notes='New handling',voyage:f=>f.journey.voyageNumber='11',
   missingOutput:f=>f.bills[0].files=f.bills[0].files.filter(file=>file.category!==packing.CATEGORY)
@@ -94,13 +94,13 @@ test('historical snapshot remains readable beyond 200 newer publications with ex
  await assert.rejects(packing.savedSnapshot(f.tx,'b1',file.id),error=>error.status===404);
 });
 
-test('external partner source ownership changes are detected through the same document scope lookup as publication',async()=>{
+test('independent partner sharing does not require legacy scope confirmation or change saved output',async()=>{
  const f=fixture();partner(f.bills[0]);let shared=false;
- f.tx.seaBillFile.findMany=async()=>shared?[{filename:'partner.xlsx',bill:{id:'outside',billNumber:'OTHER'}}]:[];
+ f.tx.seaBillFile.findMany=async()=>shared?[{filename:f.bills[0].files.find(file=>file.id==='pl').filename,bill:{id:'outside',billNumber:'OTHER'}}]:[];
  await f.save();assert.equal((await journeys.list(f.tx)).data[0].packing.outputStatus,'SAVED');
- shared=true;assert.equal((await journeys.list(f.tx)).data[0].packing.outputStatus,'CHANGED');
- // Saving an explicitly reviewed shared mapping must also remain SAVED on list reads.
- f.bills[0].registerData.operational.packing.scopeConfirmed=true;await f.save();
+ shared=true;assert.equal((await journeys.list(f.tx)).data[0].packing.outputStatus,'SAVED');
+ // Source authority is independent, not an allocation to B/L containers.
+ await f.save();
  assert.equal((await journeys.list(f.tx)).data[0].packing.outputStatus,'SAVED');
 });
 

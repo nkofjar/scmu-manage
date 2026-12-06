@@ -1,5 +1,5 @@
 const {randomUUID}=require('node:crypto');
-const {fail,text,integer,audit,customer,decimal,money}=require('./jpt');
+const {fail,text,integer,audit,money}=require('./jpt');
 const {notTrashed,isTrashed}=require('./registerLifecycle');
 const {vesselKey,voyageKey}=require('./vessels');
 const {calendarDate}=require('./registerFields');
@@ -16,6 +16,26 @@ async function packingSources(tx,row){
 }
 async function get(tx,id){const row=await tx.shippingJourney.findUnique({where:{id:text(id,'Pengiriman',100)},include:include()});fail(row,'Pengiriman tidak ditemukan.',404);return packingSources(tx,row);}
 function mutable(row,version){fail(!row.deletedAt&&!row.archivedAt,'Pengiriman di arsip/Sampah hanya dapat dibaca.',409);if(version!==undefined)fail(integer(version,'Versi')===row.version,'Data pengiriman berubah. Muat ulang sebelum menyimpan.',409);}
+const DEADLINE_KEYS=['etaDate','storageUntil','demurrageFrom','emptyReturnDue'];
+const deadlinesConfigured=row=>Boolean(row.data?.deadlines&&typeof row.data.deadlines==='object'&&!Array.isArray(row.data.deadlines));
+function deadlineDates(row){
+ const saved=deadlinesConfigured(row)?row.data.deadlines:{};
+ return Object.fromEntries(DEADLINE_KEYS.map(k=>[k,k==='etaDate'?(row.arrivalDate?new Date(row.arrivalDate).toISOString():null):saved[k]||null]));
+}
+function legacyDeadlineEvidence(row){return visibleBills(row).filter(b=>b.registerData?.operational?.deadlines).map(b=>({billId:b.id,billNumber:b.billNumber||null,deadlines:JSON.parse(JSON.stringify(b.registerData.operational.deadlines))}));}
+function deadlineEnvelope(row){return {version:row.version,deadlines:deadlineDates(row),legacyDeadlines:legacyDeadlineEvidence(row)};}
+async function deadlines(tx,id){return deadlineEnvelope(await get(tx,id));}
+async function saveDeadlines(tx,user,id,body){
+ const before=await get(tx,id);fail(body.version!==undefined,'Versi wajib diisi.');mutable(before,body.version);
+ fail(body.deadlines&&typeof body.deadlines==='object'&&!Array.isArray(body.deadlines),'Batas waktu harus berupa objek.');
+ const values=Object.fromEntries(DEADLINE_KEYS.map(k=>[k,calendarDate(body.deadlines[k],k)]));
+ fail(!values.storageUntil||!values.demurrageFrom||values.demurrageFrom>=values.storageUntil,'Demurrage date must not precede the storage deadline');
+ fail(!before.departureDate||!values.etaDate||new Date(values.etaDate)>=new Date(before.departureDate),'Tanggal tiba harus sesudah tanggal berangkat.');
+ const result=await tx.shippingJourney.updateMany({where:{id:before.id,version:before.version,archivedAt:null,deletedAt:null},data:{data:{...(before.data||{}),deadlines:values},arrivalDate:values.etaDate,version:{increment:1}}});
+ fail(result.count===1,'Data pengiriman berubah. Muat ulang sebelum menyimpan.',409);
+ await audit(tx,user,'JOURNEY_DEADLINES_UPDATED','ShippingJourney',before.id,{before:deadlineDates(before),deadlines:values});
+ return deadlines(tx,id);
+}
 function normalize(body,before={}){
  const value={};for(const k of ['vesselName','voyageNumber','destination','notes'])value[k]=body[k]===undefined?before[k]||null:text(body[k],k,k==='notes'?2000:200,true);
  value.period=body.period===undefined?before.period||null:text(body.period,'Periode',7,true);fail(!value.period||/^[12]\d{3}(?:-(?:0[1-9]|1[0-2]))?$/.test(value.period),'Periode harus berupa tahun atau tahun-bulan.');
@@ -31,7 +51,7 @@ async function save(tx,user,id,body){
  if(fields.voyageId){const v=await tx.voyage.findUnique({where:{id:fields.voyageId}});fail(!fields.period||fields.period===v.period,'Periode harus sesuai dengan master voyage.');fields.period=v.period;}
  if(before)fail(before.bills.filter(b=>!isTrashed(b)).every(b=>compatible(fields,b)),'Kapal, voyage, atau tujuan berbeda dengan B/L yang terhubung. Periksa B/L sebelum mengubah identitas perjalanan.',409);
  const activeKey=keyOf(fields);if(activeKey){const other=await tx.shippingJourney.findFirst({where:{activeKey,...(id?{id:{not:id}}:{})}});fail(!other,'Pengiriman kapal/voyage/periode/tujuan ini sudah ada. Buka pengiriman tersebut untuk menambahkan B/L.',409);}
- const data={...fields,activeKey,data:{...(before?.data||{}),periodConfirmed:Boolean(fields.period)}};
+ const data={...fields,activeKey,data:{...(before?.data||{}),periodConfirmed:Boolean(fields.period),...(before&&deadlinesConfigured(before)?{deadlines:{...before.data.deadlines,etaDate:fields.arrivalDate?new Date(fields.arrivalDate).toISOString():null}}:{})}};
  const row=before?await tx.shippingJourney.update({where:{id},data:{...data,version:{increment:1}}}):await tx.shippingJourney.create({data:{...data,number:'PGR-'+randomUUID().slice(0,12).toUpperCase(),createdById:user.id}});
  await audit(tx,user,before?'JOURNEY_UPDATED':'JOURNEY_CREATED','ShippingJourney',row.id,{fields});return present(await get(tx,row.id));
 }
@@ -75,7 +95,7 @@ function present(row,detail=true){
    return require('./shipmentDocuments').publicFile(annotated);
   });
  };
- return {...data,...counts,packing:require('./journeyOverview').facts(row),label:row.vesselName?[row.vesselName,row.voyageNumber?'Voyage '+row.voyageNumber:null].filter(Boolean).join(' — '):row.number,deleted:Boolean(row.deletedAt),archived:Boolean(row.archivedAt),...(detail?{commonFiles:(files||[]).map(f=>({...require('./shipmentDocuments').publicFile(f),endpoint:`/journeys/${row.id}/files/${f.id}`})),bills:visibleBills(row).map(b=>{const p=require('./blRegister').present(b);return {...p,packingStatus:require('./journeyOverview').packingBill(b),files:publicBillFiles(b),journeyId:row.id};})}:{})};
+ return {...data,...counts,deadlines:deadlineDates(row),deadlinesConfigured:deadlinesConfigured(row),legacyDeadlines:legacyDeadlineEvidence(row),packing:require('./journeyOverview').facts(row),label:row.vesselName?[row.vesselName,row.voyageNumber?'Voyage '+row.voyageNumber:null].filter(Boolean).join(' — '):row.number,deleted:Boolean(row.deletedAt),archived:Boolean(row.archivedAt),...(detail?{commonFiles:(files||[]).map(f=>({...require('./shipmentDocuments').publicFile(f),endpoint:`/journeys/${row.id}/files/${f.id}`})),bills:visibleBills(row).map(b=>{const p=require('./blRegister').present(b);return {...p,packingStatus:require('./journeyOverview').packingBill(b),files:publicBillFiles(b),journeyId:row.id};})}:{})};
 }
 async function list(tx,query={}){
  const state=query.archived||'active';fail(['active','archived','all','trash'].includes(state),'Status daftar tidak valid.');const where=state==='trash'?{deletedAt:{not:null}}:{deletedAt:null,...(state==='active'?{archivedAt:null}:state==='archived'?{archivedAt:{not:null}}:{})};
@@ -116,15 +136,25 @@ async function attachWithPolicy(tx,user,id,body,file,policy){
 async function attach(tx,user,id,body,file){return attachWithPolicy(tx,user,id,body,file,SUPPORTING_DOCUMENT_CATEGORIES);}
 async function attachDriverEvidence(tx,user,id,body,file){return attachWithPolicy(tx,user,id,body,file,DRIVER_EVIDENCE_CATEGORIES);}
 async function attachPacking(tx,user,id,body,file){return attachWithPolicy(tx,user,id,body,file,PACKING_DOCUMENT_CATEGORIES);}
-async function costJob(tx,user,row){if(row.sharedJobId)return row.sharedJobId;const owner=await customer(tx);const job=await tx.jobOrder.create({data:{jobNumber:'JOB-'+randomUUID().slice(0,12).toUpperCase(),jobType:'RECEIVER',title:'Biaya bersama '+row.number,customerId:owner.id,originCity:'Berbagai pelabuhan',destCity:row.destination||'Unconfirmed',cargoDescription:'Biaya bersama perjalanan kapal',packages:0,currency:'IDR',createdById:user.id}});await tx.shippingJourney.update({where:{id:row.id},data:{sharedJobId:job.id}});return job.id;}
-async function costs(tx,id){const row=await get(tx,id),bills=row.bills.filter(b=>!isTrashed(b)),jobs=[...new Set([...bills.map(b=>b.jobId),row.sharedJobId].filter(Boolean))];const rows=await tx.jobCharge.findMany({where:{jobId:{in:jobs}},include:{vendor:{select:{name:true}}},orderBy:{createdAt:'desc'}});return {data:rows.map(c=>({...c,scope:c.jobId===row.sharedJobId?'Bersama':bills.find(b=>b.jobId===c.jobId)?.billNumber||'B/L',estimatedAmount:c.estimatedAmount.toFixed(2),actualAmount:c.actualAmount?.toFixed(2)||null})),approvedCost:rows.filter(c=>c.kind==='COST'&&c.status==='APPROVED').reduce((n,c)=>n.plus(c.actualAmount||0),money(0)).toFixed(2)};}
-async function createCost(tx,user,id,body,context={}){const row=await get(tx,id);mutable(row,body.version);
- if(body.billId){fail(row.bills.some(b=>b.id===body.billId&&!isTrashed(b)),'Pilih B/L pada pengiriman ini.');const b=row.bills.find(b=>b.id===body.billId);const result=await require('./blWorkspace').createCost(tx,user,b.id,{...body,version:b.version});await tx.shippingJourney.update({where:{id},data:{version:{increment:1}}});return result;}
- const quantity=decimal(String(body.quantity),'Jumlah',4,true),unitPrice=decimal(String(body.unitPrice),'Harga',2,true),amount=quantity.mul(unitPrice).toDecimalPlaces(2);fail(amount.lte('999999999999'),'Jumlah biaya terlalu besar.');const operatingCostType=await require('./transport').operatingCostTypeSnapshot(tx,body);const jobId=await costJob(tx,user,row);const fields=await require('./transport').costFields(tx,jobId,body);
- const snapshot={journeyId:id,type:'JOURNEY_COST',...(operatingCostType?{operatingCostType}:{}),...(context.driverPayrollSnapshot?{driverPayrollSnapshot:context.driverPayrollSnapshot}:{}),...(context.driverRateSnapshot?{driverRateSnapshot:context.driverRateSnapshot}:{}),line:{description:text(body.description,'Uraian',300),quantity:quantity.toFixed(4),unit:text(body.unit||'JOB','Satuan',30),unitPrice:unitPrice.toFixed(2),amount:amount.toFixed(2)}};
- const charge=await tx.jobCharge.create({data:{jobId,...fields,kind:'COST',status:'PROPOSED',description:snapshot.line.description,estimatedAmount:amount,tariffSnapshot:snapshot,...(context.bonId?{tariffKey:'BONRATE:'+context.bonId}:{}),createdById:user.id,notes:text(body.notes,'Catatan',2000,true)}});
- const approval=await require('./director').submit(tx,user,'CHARGE_APPROVE',charge.id,{actualAmount:amount.toFixed(2)},'Biaya bersama pengiriman '+row.number);await tx.shippingJourney.update({where:{id},data:{version:{increment:1}}});await audit(tx,user,'JOURNEY_COST_PROPOSED','ShippingJourney',id,{chargeId:charge.id,shared:true});return {charge,approval};}
+
+function costSummary(data,shared=[]){
+ const sum=rows=>rows.reduce((n,c)=>n.plus(c.pricingStatus==='PRICED'&&c.totalAmount!=null?c.totalAmount:0),money(0)).toFixed(2);
+ const bonrateCost=sum(data.filter(c=>c.source==='BONRATE')),manualCost=sum(data.filter(c=>c.source!=='BONRATE')),types=new Map();
+ for(const c of data){
+  const type=c.source==='BONRATE'?c.rateType||'UNKNOWN':c.expenseComponent||c.tariffSnapshot?.expenseComponent||c.tariffSnapshot?.operatingCostType?.name||c.operatingCostType?.name||c.description||'UNKNOWN';
+  if(!types.has(type))types.set(type,[]);types.get(type).push(c);
+ }
+ return {...require('./blOperationalCosts').totals(data),workCost:bonrateCost,bonrateCost,additionalCost:manualCost,manualCost,sharedCostTotal:shared.reduce((n,c)=>n.plus(c.status==='APPROVED'&&c.actualAmount!=null?c.actualAmount:0),money(0)).toFixed(2),byType:[...types].map(([type,rows])=>({type,totalCost:sum(rows),count:rows.length,unpricedCount:rows.filter(c=>c.pricingStatus==='UNPRICED').length}))};
+}
+async function costs(tx,id){
+ const row=await get(tx,id),bills=row.bills.filter(b=>!isTrashed(b)),jobs=[...new Set([...bills.map(b=>b.jobId),row.sharedJobId].filter(Boolean))];
+ const found=await tx.jobCharge.findMany({where:{jobId:{in:jobs},kind:{in:['COST','REVENUE']}},include:{vendor:{select:{id:true,name:true}}},orderBy:{createdAt:'desc'}}),rows=[...new Map(found.map(c=>[c.id,c])).values()],service=require('./blOperationalCosts'),works=row.data?.driverOperations?.works||[];
+ const byBill=bills.map(b=>{const data=service.billRows(b,rows,works);return {billId:b.id,billNumber:b.billNumber||null,...costSummary(data),data};});
+ const data=byBill.flatMap(b=>b.data),legacySharedCosts=rows.filter(c=>service.visibleCharge(c)&&!c.tariffSnapshot?.billId).map(c=>({...require('./blWorkspace').presentCost(c),scope:'Legacy / belum dialokasikan'}));
+ for(const entry of byBill){const bill=bills.find(b=>b.id===entry.billId),income=service.billRevenueRows(bill,rows,works),summary=service.revenueTotals(income);Object.assign(entry,{workRevenues:income,revenueTotal:summary.totalRevenue,unpricedRevenueCount:summary.unpricedCount});}
+ const workRevenues=byBill.flatMap(b=>b.workRevenues),income=service.revenueTotals(workRevenues);
+ return {data,byBill,legacySharedCosts,...costSummary(data,legacySharedCosts),approvedCost:service.totals(data).totalCost,workRevenues,revenueTotal:income.totalRevenue,unpricedRevenueCount:income.unpricedCount};
+}
+
 function virtualBill(row){return {id:row.id,version:row.version,billNumber:row.number,portOfDischarge:row.destination,containers:summary(row).containers,files:[...row.files,...row.bills.filter(b=>!isTrashed(b)).flatMap(b=>b.files)],registerData:row.data,archivedAt:row.archivedAt,deleted:Boolean(row.deletedAt)};}
-async function saveBon(){fail(false,'Gunakan alur pekerjaan angkut dan bukti serah terima pada Bonrate Sopir pengiriman.',409);}
-async function bonCost(){fail(false,'Biaya sopir diajukan dari rekap upah pekerjaan terverifikasi.',409);}
-module.exports={include,get,packingSources,mutable,normalize,keyOf,compatible,save,forBill,summary,present,list,documents,billDocumentFiles,attach,attachDriverEvidence,attachPacking,isSupportingDocumentCategory,linkFile,setFileLinks:require('./journeyDocuments').setLinks,removeFile:require('./journeyDocuments').remove,costs,createCost,virtualBill,saveBon,bonCost};
+module.exports={costSummary,deadlineDates,deadlines,saveDeadlines,include,get,packingSources,mutable,normalize,keyOf,compatible,save,forBill,summary,present,list,documents,billDocumentFiles,attach,attachDriverEvidence,attachPacking,isSupportingDocumentCategory,linkFile,setFileLinks:require('./journeyDocuments').setLinks,removeFile:require('./journeyDocuments').remove,costs,virtualBill};

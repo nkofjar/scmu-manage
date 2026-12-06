@@ -6,19 +6,18 @@ import {DataTable,DetailModal,Notice,useResource} from '../../components/jpt/Wor
 import DocumentPreview from '../../components/jpt/DocumentPreview';
 import {printVoyagePacking} from '../BL/voyagePackingPrint.mjs';
 import {printInternalPacking} from '../BL/internalPackingPrint.mjs';
-import {journeyPackingOutputEndpoint,canPrintJourneyPacking,isVoyageReference} from '../BL/billScope.mjs';
+import {journeyPackingOutputEndpoint,canPrintJourneyPacking} from '../BL/billScope.mjs';
 import {useBL} from '../../i18n/bl.mjs';
 import {documentDestination} from './documentOwnership.mjs';
 
 // Compatibility archive: mutations belong to their individual workflows.
-export default function JourneyDocuments({journey,recapsOnly=false}){
+export default function JourneyDocuments({journey}){
  const {t}=useBL(),resource=useResource('/journeys/'+journey.id+'/files'),[preview,setPreview]=useState(null),[error,setError]=useState('');
- const rows=(resource.data?.data||[]).filter(row=>!recapsOnly||isVoyageReference(row));
+ const rows=resource.data?.data||[];
  const download=async row=>{try{setError('');const response=await api.get(row.endpoint,{responseType:'blob'}),url=URL.createObjectURL(response.data),a=document.createElement('a');a.href=url;a.download=row.originalName;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){setError(e.response?.data?.message||e.message);}};
  const print=async row=>{try{setError('');const data=(await api.get(journeyPackingOutputEndpoint(row))).data;if(data.kind==='VOYAGE_PACKING')printVoyagePacking(data);else printInternalPacking(data);}catch(e){setError(e.response?.data?.message||e.message);}};
- return <section className="space-y-4" data-shipment-recap-history={recapsOnly||undefined} data-shipment-file-archive={!recapsOnly||undefined}>
-  <h2 className="font-semibold">{t(recapsOnly?'Hasil dan riwayat rekap pengiriman':'Arsip berkas asli')}</h2>
-  {recapsOnly&&<p className="text-sm text-zinc-500">{t('Revisi sebelumnya tetap tersimpan. PL mitra dan kepala PL per B/L tersedia di detail B/L masing-masing.')}</p>}
+ return <section className="space-y-4" data-shipment-file-archive>
+  <h2 className="font-semibold">{t('Arsip berkas asli')}</h2>
   <Notice message={error||resource.error}/>{resource.error&&<Button variant="secondary" onClick={resource.reload}>{t('Muat ulang data')}</Button>}
   <DataTable mobileCards rows={rows} columns={[
    {key:'originalName',label:'File dokumen',primary:true},

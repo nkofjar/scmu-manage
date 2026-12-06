@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {existsSync,readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const runnerPath=new URL('./test-backend-isolated.cjs',import.meta.url);
+test('isolated backend runner is part of the repository, not a user-specific scratch script',()=>{
+ assert(existsSync(runnerPath),'Repository-owned isolated runner is missing');
+ const {testFiles,testEnvironment}=require('./test-backend-isolated.cjs');
+ const pkg=JSON.parse(readFileSync(new URL('../backend/package.json',import.meta.url),'utf8'));
+ const files=testFiles(pkg);
+ assert(files.length>0);
+ assert.equal(new Set(files).size,files.length);
+ assert(files.includes('test/manualPacking.test.js'),'Registered document suites must be part of isolated verification');
+ assert(files.includes('test/blImportSplit.test.js'),'Registered B/L editor suites must be part of isolated verification');
+ assert(files.includes('test/blEditorIsolation.test.js'),'B/L snapshot-isolation regressions must be included');
+ for(const file of files)assert(existsSync(new URL('../backend/'+file,import.meta.url)),file+' must exist');
+ const env=testEnvironment({PATH:'retained',DATABASE_URL:'blocked',DELIVERY_PRICE_CATALOG_TEST_URL:'blocked',NODE_OPTIONS:'--require unsafe.cjs'},'fixture-scratch');
+ assert.equal(env.PATH,'retained');
+ for(const key of ['DATABASE_URL','DELIVERY_PRICE_CATALOG_TEST_URL','NODE_OPTIONS'])assert.equal(env[key],undefined,key+' removed');
+ for(const key of ['TMP','TEMP','TMPDIR'])assert.equal(env[key],'fixture-scratch');
+});
+test('backend preload rejects environment reads and shared Prisma calls in a fresh process',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const preload=new URL('./helpers/isolated-backend-preload.cjs',import.meta.url);
+ assert(existsSync(preload),'Repository-owned isolation preload is missing');
+ const {fileURLToPath}=await import('node:url');
+ const code=`const assert=require('node:assert/strict'),fs=require('node:fs');assert.throws(()=>fs.readFileSync('.env'),/Environment file reads are forbidden/);const db=require('./backend/src/prisma');assert.throws(()=>db.user.findMany(),/Shared database access is forbidden/);db.user.findMany=async()=>['fixture'];db.user.findMany().then(value=>assert.deepEqual(value,['fixture']));`;
+ const child=spawnSync(process.execPath,['--require',fileURLToPath(preload),'-e',code],{cwd:fileURLToPath(new URL('..',import.meta.url)),encoding:'utf8',env:{...process.env,NODE_OPTIONS:''}});
+ assert.equal(child.status,0,child.stderr||child.stdout);
+});

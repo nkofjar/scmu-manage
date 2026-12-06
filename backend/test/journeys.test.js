@@ -1,4 +1,84 @@
 const test=require('node:test'),assert=require('node:assert/strict'),service=require('../src/services/journeys');
+function deadlineFixture(){
+ const row={id:'parent',version:3,arrivalDate:'2026-11-20T00:00:00.000Z',departureDate:null,data:{driverOperations:{works:[{id:'untouched'}]},voyagePacking:{custom:'preserve'}},files:[],bills:[presentationBill('a',{registerData:{operational:{deadlines:{storageUntil:'2026-01-01',custom:'evidence'}}}}),presentationBill('b',{registerData:{operational:{deadlines:{storageUntil:'2026-02-01'}}}})]},writes=[],logs=[];
+ const tx={shippingJourney:{findUnique:async()=>structuredClone(row),updateMany:async q=>{writes.push(q);if(q.where.version!==row.version||row.deletedAt||row.archivedAt)return {count:0};Object.assign(row,q.data,{version:row.version+1});return {count:1};}},activityLog:{create:async({data})=>{logs.push(data);return data;}}};
+ return {row,tx,writes,logs};
+}
+test('journey deadline save reloads canonical authority and preserves conflicting legacy evidence and unrelated JSON',async()=>{
+ const f=deadlineFixture(),original=structuredClone(f.row),before=await service.deadlines(f.tx,'parent');
+ assert.deepEqual(before.deadlines,{etaDate:original.arrivalDate,storageUntil:null,demurrageFrom:null,emptyReturnDue:null});
+ assert.deepEqual(before.legacyDeadlines.map(x=>x.deadlines),original.bills.map(x=>x.registerData.operational.deadlines));
+ assert.equal(service.present(f.row).deadlinesConfigured,false);
+ const saved=await service.saveDeadlines(f.tx,{id:'staff'},'parent',{version:3,deadlines:{etaDate:'2026-11-21',storageUntil:'2026-11-23',demurrageFrom:'2026-11-24',emptyReturnDue:null}});
+ assert.equal(saved.version,4);assert.equal(saved.deadlines.etaDate,'2026-11-21T00:00:00.000Z');assert.equal(saved.deadlines.storageUntil,'2026-11-23T00:00:00.000Z');
+ assert.deepEqual(saved,await service.deadlines(f.tx,'parent'));assert.deepEqual(f.row.data.driverOperations,original.data.driverOperations);assert.deepEqual(f.row.data.voyagePacking,original.data.voyagePacking);assert.deepEqual(f.row.bills,original.bills);
+ assert.equal(f.row.arrivalDate,saved.deadlines.etaDate);assert.equal(service.present(f.row).deadlinesConfigured,true);assert.deepEqual(service.present(f.row).deadlines,saved.deadlines);
+ assert.deepEqual(f.writes[0].where,{id:'parent',version:3,archivedAt:null,deletedAt:null});assert.equal(f.logs[0].action,'JOURNEY_DEADLINES_UPDATED');
+});
+test('journey deadlines validate dates and lifecycle, including a race after the initial read',async()=>{
+ const valid={etaDate:'2026-11-20',storageUntil:'2026-11-21',demurrageFrom:'2026-11-22',emptyReturnDue:null};
+ for(const change of [{version:2},{version:undefined},{deadlines:null},{deadlines:[]},{deadlines:{...valid,storageUntil:'2026-02-30'}},{deadlines:{...valid,etaDate:'not-a-date'}},{deadlines:{...valid,storageUntil:'2026-11-23'}}]){
+  const f=deadlineFixture();await assert.rejects(service.saveDeadlines(f.tx,{id:'staff'},'parent',{version:3,deadlines:valid,...change}));assert.equal(f.writes.length,0);assert.equal(f.logs.length,0);
+ }
+ for(const field of ['archivedAt','deletedAt']){const f=deadlineFixture();f.row[field]=new Date();await assert.rejects(service.saveDeadlines(f.tx,{id:'staff'},'parent',{version:3,deadlines:valid}),e=>e.status===409);assert.equal(f.writes.length,0);}
+ const f=deadlineFixture();f.tx.shippingJourney.updateMany=async()=>({count:0});await assert.rejects(service.saveDeadlines(f.tx,{id:'staff'},'parent',{version:3,deadlines:valid}),e=>e.status===409);assert.equal(f.logs.length,0);assert.equal(f.row.version,3);
+});
+test('deadline HTTP GET and PUT share envelope and stale PUT cannot overwrite persisted authority',async()=>{
+ const express=require('express'),prisma=require('../src/prisma'),f=deadlineFixture(),saved=[];let server;
+ for(const [model,methods]of Object.entries(f.tx))for(const [method,fn]of Object.entries(methods)){saved.push([prisma[model],method,prisma[model][method]]);prisma[model][method]=fn;}
+ const originalTransaction=prisma.$transaction;prisma.$transaction=async fn=>fn(prisma);
+ try{
+  const app=express();app.use(express.json());app.use((req,res,next)=>{req.user={id:'staff',role:'ADMIN'};next();});app.use('/journeys',require('../src/routes/journeys'));app.use((error,req,res,next)=>res.status(error.status||500).json({message:error.message}));
+  server=app.listen(0);await new Promise(resolve=>server.once('listening',resolve));const root=`http://127.0.0.1:${server.address().port}/journeys/parent/deadlines`;
+  let response=await fetch(root);assert.equal(response.status,200);const before=await response.json();assert.equal(before.legacyDeadlines.length,2);
+  response=await fetch(root,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({version:3,deadlines:{etaDate:'2026-11-25',storageUntil:'2026-11-26'}})});assert.equal(response.status,200);const updated=await response.json();assert.equal(updated.version,4);assert.deepEqual(updated,await (await fetch(root)).json());
+  response=await fetch(root,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({version:3,deadlines:{}})});assert.equal(response.status,409);assert.equal(f.row.version,4);
+ }finally{for(const [model,method,fn]of saved)model[method]=fn;prisma.$transaction=originalTransaction;if(server)await new Promise(resolve=>server.close(resolve));}
+});
+test('journey identity arrival edits keep configured ETA synchronized without changing other JSON',async()=>{
+ const f=deadlineFixture();f.row.data.deadlines={etaDate:f.row.arrivalDate,storageUntil:'2026-12-01T00:00:00.000Z'};f.tx.shippingJourney.update=async({data})=>{Object.assign(f.row,data,{version:f.row.version+1});return f.row;};
+ await service.save(f.tx,{id:'staff'},'parent',{version:3,arrivalDate:'2026-11-26'});assert.equal(f.row.data.deadlines.etaDate,'2026-11-26T00:00:00.000Z');assert.equal(f.row.data.deadlines.storageUntil,'2026-12-01T00:00:00.000Z');
+});
+test('linked B/L operational projection uses journey authority with legacy evidence and no conflicting fallback',()=>{
+ const workspace=require('../src/services/blWorkspace'),f=deadlineFixture(),bill={...f.row.bills[0],journey:f.row};f.row.data.deadlines={storageUntil:'2027-01-01T00:00:00.000Z'};
+ const projected=workspace.operationalOf(bill);assert.deepEqual(projected.deadlines,service.deadlineDates(f.row));assert.equal(projected.deadlineScope,'JOURNEY');assert.deepEqual(projected.legacyDeadlines,bill.registerData.operational.deadlines);
+ assert.equal(workspace.operationalOf({...bill,journey:undefined}).deadlines.storageUntil,null);assert.equal(workspace.operationalOf({...bill,journey:undefined}).deadlineScope,'JOURNEY');
+ const standalone=workspace.operationalOf({...bill,journeyId:null,journey:null});assert.equal(standalone.deadlines.storageUntil,'2026-01-01');assert.equal(standalone.deadlineScope,'BL');
+});
+test('linked B/L old workspace writes reject date changes but preserve exact legacy dates on packing saves',async t=>{
+ const workspace=require('../src/services/blWorkspace'),register=require('../src/services/blRegister'),sea=require('../src/services/seaBills'),f=deadlineFixture();
+ const bill={...f.row.bills[0],version:2,files:[],containers:[],journey:f.row};const original=structuredClone(bill.registerData.operational.deadlines),writes=[];
+ t.mock.method(register,'get',async()=>bill);t.mock.method(sea,'getBill',async()=>bill);
+ const tx={seaBill:{update:async({data})=>{writes.push(data);Object.assign(bill,data);}},activityLog:f.tx.activityLog};
+ const body={version:2,operational:workspace.defaultOperational()};body.operational.deadlines={storageUntil:'2026-12-01'};
+ await assert.rejects(workspace.update(tx,{id:'staff'},bill.id,body),e=>e.status===409);assert.equal(writes.length,0);
+ for(const echo of [undefined,original,workspace.operationalOf(bill).deadlines]){
+  body.operational.deadlines=echo;body.operational.packing.headerNumber='Packing unrelated edit';const result=await workspace.update(tx,{id:'staff'},bill.id,body);
+  assert.deepEqual(writes.at(-1).registerData.operational.deadlines,original);assert.equal(result.operational.deadlineScope,'JOURNEY');assert.deepEqual(result.operational.deadlines,service.deadlineDates(f.row));assert.equal(result.operational.packing.headerNumber,'Packing unrelated edit');
+ }
+ f.row.archivedAt=new Date();await assert.rejects(workspace.update(tx,{id:'staff'},bill.id,body),e=>e.status===409);
+});
+test('B/L projection and summary query load journey deadlines so reminder counts ignore legacy dates',async()=>{
+ const register=require('../src/services/blRegister'),f=deadlineFixture();assert.equal(register.include.journey.select.arrivalDate,true);assert.equal(register.include.journey.select.data,true);
+ const bill={...f.row.bills[0],createdAt:new Date(),containers:[],files:[],allocations:[],journey:f.row,job:{status:'ACTIVE'}};f.row.data.deadlines={storageUntil:'2999-01-01T00:00:00.000Z'};let factsQuery;
+ const tx={seaBill:{count:async()=>1,findMany:async q=>{if(q.select)factsQuery=q;return [bill];}}};
+ let result=await register.list(tx,{});assert.equal(result.summary.deadlineAlerts,0);assert.equal(factsQuery.select.journeyId,true);assert.equal(factsQuery.select.journey.select.data,true);
+ f.row.data.deadlines.storageUntil='2000-01-01T00:00:00.000Z';result=await register.list(tx,{});assert.equal(result.summary.deadlineAlerts,1);
+ delete f.row.data.deadlines;result=await register.list(tx,{});assert.equal(result.summary.deadlineAlerts,0);
+});
+test('B/L public read exposes effective deadlines without leaking parent operational JSON',()=>{
+ const register=require('../src/services/blRegister'),f=deadlineFixture(),bill={...f.row.bills[0],journey:f.row};
+ const result=register.present(bill);assert.deepEqual(result.operational.deadlines,service.deadlineDates(f.row));assert.equal(result.operational.deadlineScope,'JOURNEY');assert.deepEqual(result.operational.legacyDeadlines,bill.registerData.operational.deadlines);assert.equal(result.journey.data,undefined);assert.deepEqual(result.journey.deadlines,service.deadlineDates(f.row));
+});
+test('persisted operational projection preserves exact legacy deadline absence and strips read-only metadata',()=>{
+ const workspace=require('../src/services/blWorkspace'),f=deadlineFixture();
+ for(const legacy of [undefined,null,{storageUntil:'legacy-invalid-evidence',extra:{keep:true}}]){
+  const bill={journeyId:'parent',journey:f.row,registerData:{operational:{packing:{headerStatus:'READY'},...(legacy!==undefined?{deadlines:legacy}:{})}}};
+  const raw=workspace.persistedOperationalOf(bill);assert.equal(Object.hasOwn(raw,'deadlines'),legacy!==undefined);if(legacy!==undefined)assert.deepEqual(raw.deadlines,legacy);assert.equal(Object.hasOwn(raw,'deadlineScope'),false);assert.equal(Object.hasOwn(raw,'legacyDeadlines'),false);
+  raw.packing.headerStatus='DRAFT';assert.equal(bill.registerData.operational.packing.headerStatus,'READY');
+ }
+ f.row.departureDate='2026-11-01T00:00:00.000Z';const schedule=workspace.effectiveSchedule({journeyId:'parent',journey:f.row,registerData:{register:{arrivalDate:'2000-01-01'}}});assert.equal(schedule.arrivalDate,f.row.arrivalDate);assert.equal(schedule.departureDate,f.row.departureDate);assert.equal(schedule.journeyVersion,3);assert.equal(require('../src/services/blRegister').include.journey.select.departureDate,true);assert.equal(require('../src/services/blRegister').include.journey.select.version,true);
+});
 test('journey identity separates voyage periods and destinations; drafts are never silently merged',()=>{
  const base={vesselName:'KM. TANTO SIAP',voyageNumber:'V.165',period:'2026',destination:'Merauke'};
  assert.equal(service.keyOf(base),service.keyOf({...base,vesselName:'TANTO SIAP',voyageNumber:'165'}));
@@ -149,5 +229,5 @@ test('B/L attachment rejects a different vessel or destination and closed parent
 test('cost aggregation loads each job once and keeps proposed amounts out of approved totals',async()=>{
  const row={id:'parent',data:{},files:[],bills:[{id:'a',jobId:'same',registerData:{}},{id:'b',jobId:'same',registerData:{}}],sharedJobId:'shared'};let query;
  const {Prisma}=require('@prisma/client');const tx={shippingJourney:{findUnique:async()=>row},jobCharge:{findMany:async q=>{query=q;return[{id:'c1',jobId:'shared',kind:'COST',status:'APPROVED',estimatedAmount:new Prisma.Decimal('1000'),actualAmount:new Prisma.Decimal('1000')},{id:'c2',jobId:'same',kind:'COST',status:'PROPOSED',estimatedAmount:new Prisma.Decimal('9000')}];}}};
- const result=await service.costs(tx,'parent');assert.deepEqual(query.where.jobId.in,['same','shared']);assert.equal(result.approvedCost,'1000.00');assert.equal(result.data[0].scope,'Bersama');
+ const result=await service.costs(tx,'parent');assert.deepEqual(query.where.jobId.in,['same','shared']);assert.equal(result.approvedCost,'0.00');assert.equal(result.data.length,0);assert.equal(result.legacySharedCosts.length,2);assert.equal(result.legacySharedCosts[0].actualAmount,'1000.00');
 });

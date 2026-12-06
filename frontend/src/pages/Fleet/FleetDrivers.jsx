@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react';
 import api from '../../api/client';
 import {useAuth} from '../../context/AuthContext';
 import {PageHeader,Button} from '../../components/common';
-import {DataTable,DetailModal,Notice,Tabs,usePagedResource} from '../../components/jpt/Workspace';
+import {DataTable,DetailModal,Notice,Tabs,usePagedResource, TableToolbar} from '../../components/jpt/Workspace';
 import DocumentPreview from '../../components/jpt/DocumentPreview';
 import {useTransport} from '../../i18n/transport.mjs';
 import {expiryState,loadCompanies,masterPayload,vehicleTypes} from './transportModel.mjs';
@@ -28,7 +28,7 @@ function MasterTable({kind}){
  const expiry=(label,value)=><div>{label}: {value?.slice(0,10)||''}{['expired','expiring'].includes(expiryState(value))&&<small className="block text-amber-500">{t(expiryState(value)==='expired'?'Kedaluwarsa':'Segera berakhir')}</small>}</div>;
  const allowed=companies.filter(c=>c.isActive!==false&&(!form[classification]||(form[classification]==='VENDOR'?!c.isInternal:c.isInternal)));
  return <section className="space-y-4">
- <div className="flex flex-wrap gap-3 items-center"><input className="input-field flex-1 min-w-0" aria-label={t('Cari kendaraan / sopir')} placeholder={t('Cari kendaraan / sopir')} value={search} onChange={e=>setSearch(e.target.value)}/><label className="text-sm flex gap-2"><input type="checkbox" checked={inactive} onChange={e=>setInactive(e.target.checked)}/>{t('Tampilkan nonaktif')}</label>{canManage()&&<Button disabled={busy||stale} onClick={()=>open(null)}>{t(vehicle?'Tambah kendaraan':'Tambah sopir')}</Button>}<Button variant="secondary" onClick={()=>{resource.reload();getCompanies();setError('');}}>{t('Muat ulang')}</Button></div>
+ <TableToolbar action={canManage()&&<Button disabled={busy||stale} onClick={()=>open(null)}>{t(vehicle?'Tambah kendaraan':'Tambah sopir')}</Button>}><input className="input-field flex-1 min-w-0" aria-label={t('Cari kendaraan / sopir')} placeholder={t('Cari kendaraan / sopir')} value={search} onChange={e=>setSearch(e.target.value)}/><label className="text-sm flex gap-2"><input type="checkbox" checked={inactive} onChange={e=>setInactive(e.target.checked)}/>{t('Tampilkan nonaktif')}</label><Button variant="secondary" onClick={()=>{resource.reload();getCompanies();setError('');}}>{t('Muat ulang')}</Button></TableToolbar>
  <Notice message={resource.error||(!dialog?error:'')||companyError}/>{saved&&<p role="status" className="text-sm text-emerald-500">{t('Data tersimpan. Muat ulang untuk memperbarui daftar.')}</p>}
  <DataTable rows={resource.rows} pagination={resource.pagination} actionPlacement="row" empty={t('Belum ada data.')} columns={[
  {key:vehicle?'registrationNo':'name',label:t(vehicle?'Nomor plat':'Nama sopir'),primary:true},

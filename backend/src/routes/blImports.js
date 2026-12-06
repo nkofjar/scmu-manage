@@ -5,6 +5,7 @@ router.use(authenticate,authorize(...STAFF));
 // The client queues a multiple-file selection one file at a time so each result,
 // failure and cancellation is visible, without a long multi-file HTTP request.
 router.post('/batch/file',authorize(...OPERATORS),require('../middleware/rateLimiter').batchUploadLimiter,route(async(req,res)=>{let saved=false;try{await new Promise((resolve,reject)=>files.uploadAny(req,res,error=>error?reject(error):resolve()));const data=await require('../services/documentBatch').prepare(prisma,req.user,req.file);saved=true;res.status(201).json(data);}finally{if(!saved&&req.file)await files.removeFile(req.file.filename);}}));
+router.post('/batch/:id/split',authorize(...OPERATORS),require('../middleware/rateLimiter').batchUploadLimiter,route(async(req,res)=>res.status(201).json(await require('../services/blImportSplit').split(prisma,req.user,req.params.id,req.body))));
 router.get('/batch/:id',route(async(req,res)=>res.json(await require('../services/documentBatch').present(prisma,req.user,req.params.id))));
 router.post('/batch/commit',authorize(...OPERATORS),route(async(req,res)=>res.json(await transaction(tx=>require('../services/documentBatch').commit(tx,req.user,req.body)))));
 router.post('/batch/journeys/preview',route(async(req,res)=>res.json(await transaction(tx=>require('../services/journeyImports').preview(tx,req.user,req.body)))));

@@ -629,6 +629,7 @@ model OperatingCostType {
   code String @unique
   name String
   defaultUnit String
+  rateType String?
   isActive Boolean @default(true)
   version Int @default(1)
   createdAt DateTime @default(now())
@@ -647,6 +648,7 @@ model JptTariff {
   code String @unique
   description String
   category String
+  cargoType String? @db.Text
   size String?
   rateType String?
   routeOrigin String?

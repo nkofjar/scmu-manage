@@ -1,0 +1,190 @@
+// Real React components + authenticated HTTP + caller-owned disposable PostgreSQL schema.
+// Imported by test-bonrate-post-delivery.mjs; no API stubs or production credentials.
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {mkdir} from 'node:fs/promises';
+import {checkPage} from './browser-check.mjs';
+
+export async function operationalCostBrowserIntegration({base,token,user,billId,journeyId,output,invoiceBase64}) {
+ const root=fileURLToPath(new URL('..',import.meta.url));
+ const require=createRequire(new URL('../frontend/package.json',import.meta.url));
+
+ const previous=process.cwd();
+ await mkdir(output,{recursive:true});
+ const fixtureId=path.join(root,'frontend','__operational-live-check.jsx').replaceAll('\\','/');
+ const entry=`import React,{useState,useEffect} from 'react';
+import {createRoot} from 'react-dom/client';
+import {MemoryRouter} from 'react-router-dom';
+import {LanguageProvider} from '/src/i18n/LanguageContext.jsx';
+import {AuthProvider} from '/src/context/AuthContext.jsx';
+import {OperationalCosts} from '/src/pages/BL/BLWorkspacePanels.jsx';
+import BLSummary from '/src/pages/BL/BLSummary.jsx';
+import JourneyCosts from '/src/pages/Shipments/JourneyCosts.jsx';
+import OperatingCosts from '/src/pages/Masters/OperatingCosts.jsx';
+import ShippingRouteForm from '/src/pages/Masters/ShippingRouteForm.jsx';
+import BillDriverOperations from '/src/pages/BL/BillDriverOperations.jsx';
+import api from '/src/api/client.js';
+import '/src/index.css';import '/src/styles/workspace.css';
+api.defaults.baseURL='/api';
+document.body.dataset.appTheme='light';document.getElementById('root').classList.add('app-workspace');
+const billId=${JSON.stringify(billId)},journeyId=${JSON.stringify(journeyId)};
+function Fixture(){
+ const [bill,setBill]=useState(null),[journey,setJourney]=useState(null),[ship,setShip]=useState(false),[catalog,setCatalog]=useState(false),[routeForm,setRouteForm]=useState(false),[routeSaved,setRouteSaved]=useState(''),[error,setError]=useState('');
+ const [bonrate,setBonrate]=useState(false);
+ const reload=async()=>{const b=(await api.get('/bl-register/'+billId)).data;setBill(b);return b;};
+ useEffect(()=>{Promise.all([reload(),api.get('/journeys/'+journeyId).then(r=>setJourney(r.data))]).catch(e=>setError(e.message));},[]);
+ return <LanguageProvider initialLanguage="id"><MemoryRouter><AuthProvider><main className="p-4 md:p-6 space-y-4"><p role="status">{error}</p><button onClick={()=>setShip(!ship)}>{ship?'Buka B/L uji':'Buka rekap kapal uji'}</button><button onClick={()=>setCatalog(!catalog)}>{catalog?'Tutup katalog uji':'Buka katalog uji'}</button><button onClick={()=>setBonrate(!bonrate)}>TEST tujuan bonrate</button><button onClick={()=>{setRouteSaved('');setRouteForm(true);}}>TEST tambah rute</button><p data-route-saved>{routeSaved}</p>{bonrate&&bill?<BillDriverOperations bill={bill}/>:routeForm?<ShippingRouteForm onCancel={()=>setRouteForm(false)} onSaved={async()=>{const rows=(await api.get('/jpt-tariffs')).data.data;setRouteSaved(rows.filter(row=>row.description.startsWith('TEST browser route '+innerWidth)).map(row=>row.description).join(';'));setRouteForm(false);}}/>:catalog?<OperatingCosts/>:bill&&journey&&(ship?<JourneyCosts journey={journey} onChanged={reload}/>:<><BLSummary bill={bill}/><OperationalCosts bill={bill} onChanged={reload}/></>)}</main></AuthProvider></MemoryRouter></LanguageProvider>;
+}
+createRoot(document.getElementById('root')).render(<Fixture/>);
+const checks=[],check=(ok,msg)=>{if(!ok)throw Error(msg);checks.push(msg);};
+const wait=async fn=>{for(let i=0;i<300;i++){if(fn())return;await new Promise(r=>setTimeout(r,50));}throw Error('Live browser UI wait timed out');};
+const button=(name,scope=document)=>[...scope.querySelectorAll('button')].find(n=>n.textContent.trim()===name);
+const click=(name,scope=document)=>{const n=button(name,scope);if(!n||n.disabled)throw Error('Unavailable live button '+name);n.click();};
+const set=(name,value,scope=document)=>{const el=scope.querySelector('[aria-label="'+name+'"]');if(!el)throw Error('Missing live field '+name);const proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(el,value);el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));};
+const contained=()=>check(document.documentElement.scrollWidth<=innerWidth+1,'live layout contained '+innerWidth);
+(async()=>{try{
+ await wait(()=>button('Tambah biaya')&&!button('Tambah biaya').disabled);
+ await wait(()=>document.body.textContent.includes('Total Bonrate Sopir')&&document.body.textContent.includes('Total Serah Terima'));
+ const summaryBill=(await api.get('/bl-register/'+billId)).data;
+ const summaryWorks=(await api.get('/bl-register/'+billId+'/driver-operations')).data.works;
+ const expectedCounts=summaryBill.containers.map(container=>{
+  const key=value=>String(value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  const works=new Set(),children=new Set();
+  for(const work of summaryWorks){if(!work.id||work.status==='CANCELLED')continue;for(const child of work.deliveries||[]){if(child.id&&child.billId===billId&&child.status!=='CANCELLED'&&key(child.containerNumber)===key(container.number)){works.add(work.id);children.add(work.id+':'+child.id);}}}
+  return {number:container.number,values:[String(works.size),String(children.size)]};
+ });
+ await wait(()=>expectedCounts.every(expected=>{
+  const scope=[...document.querySelectorAll('[data-bl-summary] tr,[data-bl-summary] article')].find(row=>row.textContent.includes(expected.number));
+  return scope&&JSON.stringify([...scope.querySelectorAll('a[title]')].map(a=>a.textContent.trim()))===JSON.stringify(expected.values);
+ }));
+ check(true,'container counts match independent scoped HTTP source '+innerWidth);
+ check(!button('Ajukan biaya'),'no expense approval action');
+ contained();click('Tambah biaya');await wait(()=>document.querySelector('[role=dialog]'));
+ const description='TEST browser manual '+innerWidth;
+ set('Uraian biaya',description);set('Jumlah','2');set('Satuan','RIT');set('Harga satuan','17.25');
+ await wait(()=>button('Simpan biaya')&&!button('Simpan biaya').disabled);click('Simpan biaya');
+ await wait(()=>!document.querySelector('[role=dialog]')&&document.body.textContent.includes(description));
+ check(true,'real HTTP manual cost saved and reloaded '+innerWidth);contained();
+ const beforeUpload=(await api.get('/bl-register/'+billId+'/workspace')).data.costs.length;
+ click('Tambah biaya');await wait(()=>document.querySelector('[role=dialog] input[type=file]'));
+ const costType=document.querySelector('[aria-label="Jenis biaya operasional"]');
+ await wait(()=>[...costType.options].some(o=>o.value));
+ const types=(await api.get('/operating-cost-types?limit=200')).data.data.filter(row=>row.isActive);
+ check([...costType.options].filter(o=>o.value).every(o=>o.textContent===types.find(t=>t.id===o.value)?.name),'transaction cost types display names only with stable IDs');
+ const uploadDescription='TEST browser invoice cost '+innerWidth,filename='test-only-cost-invoice-'+innerWidth+'.pdf';
+ set('Uraian biaya',uploadDescription);set('Satuan','BL');set('Harga satuan','13.27');
+ const upload=document.querySelector('[role=dialog] input[type=file]'),transfer=new DataTransfer();
+ transfer.items.add(new File([Uint8Array.from(atob(${JSON.stringify(invoiceBase64)}),c=>c.charCodeAt(0))],filename,{type:'application/pdf'}));
+ upload.files=transfer.files;upload.dispatchEvent(new Event('change',{bubbles:true}));
+ await wait(()=>button('Unggah bukti / invoice')&&!button('Unggah bukti / invoice').disabled);contained();click('Unggah bukti / invoice');
+ await wait(()=>document.querySelector('[data-cost-evidence-status]')?.textContent.includes(filename)&&document.querySelector('input[name=evidenceFileId]')?.value&&button('Simpan biaya')&&!button('Simpan biaya').disabled);
+ check(!document.querySelector('select[aria-label="Bukti / invoice"]'),'duplicate evidence selector removed');
+ check(document.querySelector('[aria-label="Uraian biaya"]').value===uploadDescription,'upload preserves unfinished cost draft');
+ check((await api.get('/bl-register/'+billId+'/workspace')).data.costs.length===beforeUpload,'upload alone does not record a cost');
+ const uploaded=(await api.get('/bl-register/'+billId+'/files')).data.data.find(f=>f.originalName===filename);
+ check(uploaded?.category==='INVOICE','multipart invoice is independently reloaded from owning B/L');
+ const downloaded=await api.get('/bl-register/'+billId+'/files/'+uploaded.id,{responseType:'arraybuffer'});
+ check(btoa(String.fromCharCode(...new Uint8Array(downloaded.data)))===${JSON.stringify(invoiceBase64)},'uploaded invoice downloads byte-for-byte');
+ click('Simpan biaya');await wait(()=>!document.querySelector('[role=dialog]')&&document.body.textContent.includes(uploadDescription));
+ const invoiceCost=(await api.get('/bl-register/'+billId+'/workspace')).data.costs.find(c=>c.description===uploadDescription);
+ check(invoiceCost?.tariffSnapshot.evidenceFileId===uploaded.id,'cost saves with selected uploaded invoice and fresh B/L version');
+ click('Tambah biaya');await wait(()=>document.querySelector('input[name=evidenceFileId]'));
+ check(!document.querySelector('input[name=evidenceFileId]').value,'new cost starts with no evidence from a previous draft');
+ check((await api.get('/bl-register/'+billId+'/files')).data.data.some(f=>f.id===uploaded.id),'saved invoice remains retained on the B/L without duplicate chooser');
+ click('Tutup');await wait(()=>!document.querySelector('[role=dialog]'));
+ click('Buka rekap kapal uji');await wait(()=>document.querySelector('[data-journey-costs]'));
+ await wait(()=>document.body.textContent.includes('TEST-BL-0'));
+ check(!button('Tambah biaya')&&!button('Ajukan biaya'),'vessel is read-only B/L consolidation');contained();
+ click('Buka katalog uji');await wait(()=>button('Tambah jenis biaya operasional')&&!button('Tambah jenis biaya operasional').disabled);
+ check(document.querySelectorAll('[data-operating-cost-master] table').length===1,'real catalog one table');
+ check([...document.querySelector('[data-operating-cost-master]').querySelectorAll('button')].filter(n=>n.textContent.trim().startsWith('Tambah')).length===1,'real catalog one add action');
+ click('Tambah jenis biaya operasional');await wait(()=>document.querySelector('[data-operating-cost-entry-form]'));
+ check(!document.querySelector('[aria-label="Rute pengantaran"],[aria-label="Rute asal"],[aria-label="Rute tujuan"]'),'real cost form has no delivery route inputs');
+ const entryName='TEST browser single-form '+innerWidth;
+ check(JSON.stringify([...document.querySelector('[data-operating-cost-entry-form]').querySelectorAll('input,select,textarea')].map(n=>n.getAttribute('aria-label')))===JSON.stringify(['Nama biaya','Kategori','Jenis muatan','Harga satuan']),'exact four cost form controls');
+ set('Nama biaya',entryName);set('Harga satuan','43.21');
+ await wait(()=>button('Simpan')&&!button('Simpan').disabled);contained();click('Simpan');
+ await wait(()=>!document.querySelector('[role=dialog]'));
+ set('Cari tarif biaya',entryName);await wait(()=>document.body.textContent.includes(entryName));
+ const stored=(await api.get('/jpt-tariffs')).data.data.find(row=>row.description===entryName);
+ check(stored?.category==='OPERATING_COST'&&Number(stored.unitPrice)===43.21&&!!stored.operatingCostTypeId,'real one-form HTTP price and master reload');
+ check(stored.routeId===null,'real persisted component cost has no delivery route');
+ check(stored.rateType===null&&stored.unit==='FIXED'&&stored.effectiveFrom===null,'generic cost price remains unscoped and undated');
+ const masters=(await api.get('/operating-cost-types?limit=200&active=all')).data.data;
+ check(masters.some(row=>row.id===stored.operatingCostTypeId&&row.name===entryName),'real automatic master linked to rate');
+ click('Tambah jenis biaya operasional');await wait(()=>document.querySelector('[data-operating-cost-entry-form]'));
+ const unpricedName='TEST browser unpriced '+innerWidth;
+ set('Nama biaya',unpricedName);set('Jenis muatan','RBS');
+ await wait(()=>button('Simpan')&&!button('Simpan').disabled);click('Simpan');
+ await wait(()=>!document.querySelector('[role=dialog]'));
+ set('Cari tarif biaya',unpricedName);await wait(()=>document.body.textContent.includes(unpricedName));
+ const unpriced=(await api.get('/operating-cost-types?limit=200&active=all')).data.data.find(row=>row.name===unpricedName);
+ check(unpriced?.defaultUnit==='FIXED','real master-only save and reload without price');
+ check(unpriced.rateType==='RBS','unpriced cargo choice persists without a zero tariff');
+ check(!(await api.get('/jpt-tariffs')).data.data.some(row=>row.operatingCostTypeId===unpriced.id),'blank reference price never creates zero-price tariff');
+ click('Hapus',document.querySelector('[data-operating-cost-master]'));await wait(()=>button('Konfirmasi'));
+ click('Konfirmasi');await wait(()=>!document.querySelector('[role=dialog]'));
+ check(!(await api.get('/operating-cost-types?limit=200&active=all')).data.data.some(row=>row.id===unpriced.id),'master delete is permanent, not archived');
+ set('Cari tarif biaya',entryName);await wait(()=>button('Hapus',document.querySelector('[data-operating-cost-master]')));
+ click('Hapus',document.querySelector('[data-operating-cost-master]'));await wait(()=>button('Konfirmasi'));click('Konfirmasi');
+ await wait(()=>!document.querySelector('[role=dialog]'));
+ check(!(await api.get('/jpt-tariffs')).data.data.some(row=>row.id===stored.id),'priced delete removes tariff permanently');
+ check(!(await api.get('/operating-cost-types?limit=200&active=all')).data.data.some(row=>row.id===stored.operatingCostTypeId),'last priced row delete removes orphan master');
+ set('Cari tarif biaya','');
+ contained();
+ for(const cargo of ['RB','RBS','RK','TONASE']){
+  click('TEST tambah rute');await wait(()=>document.querySelector('[data-shipping-route-form]'));
+  const select=document.querySelector('[aria-label="Jenis muatan"]');
+  check(JSON.stringify([...select.options].map(row=>row.value).filter(Boolean))===JSON.stringify(['RB','RBS','RK','TONASE']),'real exact shipping cargo choices '+cargo);
+  const destination='TEST browser route '+innerWidth+' '+cargo;
+  set('Tujuan',destination);set('Harga','57.23');set('Jenis muatan',cargo);set('Catatan','TEST ONLY route note');
+  await wait(()=>button('Simpan')&&!button('Simpan').disabled);contained();click('Simpan');
+  await wait(()=>!document.querySelector('[data-shipping-route-form]')&&document.querySelector('[data-route-saved]').textContent.includes(destination));
+  const row=(await api.get('/jpt-tariffs')).data.data.find(row=>row.description===destination);
+  check(row.routeDestination===destination&&row.cargoType===cargo&&row.notes==='TEST ONLY route note'&&Number(row.unitPrice)===57.23,'real shipping route save reload '+cargo);
+  check(row.unit===(cargo==='TONASE'?'TON':'RIT')&&row.rateType===null&&!['OPERATING_COST','DRIVER_BON'].includes(row.category),'shipping prices remain separate from operational costs '+cargo);
+ }
+ click('TEST tujuan bonrate');await wait(()=>button('Catat Bonrate')&&!button('Catat Bonrate').disabled);
+ click('Catat Bonrate');await wait(()=>document.querySelector('[aria-label="Tujuan pengantaran"]'));
+ const suggestionValues=()=>[...document.querySelectorAll('datalist option')].map(o=>o.value);
+ const chosen='TEST browser route '+innerWidth+' RB',manual='TEST tujuan manual '+innerWidth;
+ await wait(()=>suggestionValues().includes(chosen));
+ check(suggestionValues().filter(value=>value===chosen).length===1,'master suggestion appears once');
+ check(!document.querySelector('[aria-label="Rute pengantaran"]'),'single destination field replaces separate route selector');
+ check(!document.querySelector('[aria-label="Tujuan pengantaran"]').readOnly,'destination supports both master and manual');
+ set('Nama sopir','TEST destination driver '+innerWidth);set('Nomor plat','TESTDEST'+innerWidth);
+ const fillChild=(scope,destination,index)=>{set('Penerima','TEST receiver '+index,scope);set('Tujuan pengantaran',destination,scope);set('Tanggal diterima','2026-01-01',scope);set('Merek / pemilik','TEST owner '+index,scope);set('Jenis barang','TEST goods',scope);set('Jenis colly','Box',scope);set('Banyak colly','1',scope);};
+ fillChild(document.querySelector('[data-driver-delivery]'),chosen,0);
+ click('Tambah serah terima');await wait(()=>document.querySelectorAll('[data-driver-delivery]').length===2);
+ fillChild(document.querySelectorAll('[data-driver-delivery]')[1],manual,1);
+ await wait(()=>button('Simpan')&&!button('Simpan').disabled);contained();click('Simpan');
+ await wait(()=>!document.querySelector('[role=dialog]'));
+ const readWork=async()=>(await api.get('/bl-register/'+billId+'/driver-operations')).data.works.find(w=>w.driverName==='TEST destination driver '+innerWidth);
+ const work=await readWork();
+ check(work?.deliveries[0].destination===chosen&&work.deliveries[1].destination===manual,'master and manual destinations persist through real bonrate HTTP save');
+ check(work.deliveries.every(d=>d.routeId===null&&d.routeSnapshot===null&&!('unitPrice' in d)),'destination choices store text without tariff links or copied prices');
+ check(!(await api.get('/jpt-tariffs')).data.data.some(r=>r.routeDestination===manual),'manual destination does not create shipping master');
+ const master=(await api.get('/jpt-tariffs')).data.data.find(r=>r.routeDestination===chosen);
+ const masterKeys=['code','description','category','cargoType','size','rateType','routeOrigin','routeDestination','vehicleNumber','carrierName','unit','unitPrice','currency','vatIncluded','vatRate','enabled','confirmationRequired','effectiveFrom','effectiveTo','notes','operatingCostTypeId','routeId','ownershipType','version'];
+ const masterBody=Object.fromEntries(masterKeys.filter(k=>master[k]!==undefined).map(k=>[k,master[k]]));
+ const renamed=(await api.put('/jpt-tariffs/'+master.id,{...masterBody,routeDestination:chosen+' renamed'})).data;
+ check(JSON.stringify((await readWork()).deliveries)===JSON.stringify(work.deliveries),'master rename leaves saved delivery snapshots unchanged');
+ await api.put('/jpt-tariffs/'+master.id,{...masterBody,version:renamed.version});
+ document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:true,checks}));
+}catch(e){document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:false,checks,error:e.message}));}})();`;
+ let server;
+ try {
+  process.chdir(path.join(root,'frontend'));
+  const {createServer}=require('vite');
+  server=await createServer({root:path.join(root,'frontend'),configFile:false,plugins:[(await import(pathToFileURL(require.resolve('@vitejs/plugin-react')).href)).default(),{name:'operational-live-fixture',resolveId(id){if(id==='/__operational-live-check.jsx')return fixtureId;},load(id){if(id===fixtureId)return entry;},configureServer(s){s.middlewares.use(async(req,res,next)=>{if(!req.url.startsWith('/__operational-live-check.html'))return next();res.setHeader('Content-Type','text/html');res.end(await s.transformIndexHtml(req.url,'<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__operational-live-check.jsx"></script></body></html>'));});}}],server:{host:'127.0.0.1',port:0,hmr:false,proxy:{'/api':{target:base,changeOrigin:true,rewrite:p=>p.replace(/^\/api/,'')}}}});
+  await server.listen();
+  const checks=[];
+  for(const width of [1440,390]) {
+   const result=await checkPage({chrome:process.env.SCMU_TEST_BROWSER||'C:/Program Files/Google/Chrome/Application/chrome.exe',output,width,height:1000,url:'http://127.0.0.1:'+server.httpServer.address().port+'/__operational-live-check.html',screenshot:path.join(output,'live-'+width+'.png'),setupScript:'localStorage.setItem("scmu_token",'+JSON.stringify(token)+');localStorage.setItem("scmu_user",'+JSON.stringify(JSON.stringify({id:user.id,role:user.role,name:'Isolated test staff'}))+');localStorage.setItem("scmu_language","id");'});
+   assert(result.ok,width+': '+result.error+'; '+result.checks.join('; '));checks.push(...result.checks);
+  }
+  return checks;
+ } finally {if(server)await server.close();process.chdir(previous);}
+}
