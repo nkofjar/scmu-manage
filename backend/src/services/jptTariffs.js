@@ -184,16 +184,32 @@ async function deleteCostEntry(tx, user, kind, id, body) {
   await audit(tx,user,'COST_ENTRY_DELETED',kind === 'type' ? 'operatingCostType' : 'JptTariff',id,{kind,...(removedMasterId?{removedMasterId}:{})});
   return {id,kind,deleted:true};
 }
-async function deactivate(tx, user, id, body) {
+async function remove(tx, user, id, body) {
   fail(['ADMIN','SUPER_ADMIN'].includes(user.role), 'Administrator required', 403);
   require('./transportCatalogs').allowed(body, ['version']);
   fail(typeof body.version === 'number' && Number.isSafeInteger(body.version) && body.version > 0, 'Version is required');
   const current = await tx.jptTariff.findUnique({where:{id}});
   fail(current, 'Tariff not found', 404);
-  fail(body.category !== 'DRIVER_BON' && current.category !== 'DRIVER_BON', 'Driver wage catalog mutations are retired.', 410);
-  fail(body.version === current.version, 'Tarif berubah. Muat ulang sebelum menyimpan.', 409);
+  fail(current.category !== 'DRIVER_BON', 'Driver wage catalog mutations are retired.', 410);
+  fail(body.version === current.version, 'Tarif berubah. Muat ulang sebelum menghapus.', 409);
+  if (current.category === 'OPERATING_COST') return deactivateOperatingCost(tx, user, current, body.version);
+  // Shipping masters own only their row. Historical JSON snapshots/text IDs are
+  // not foreign keys; never rewrite them or delete the linked Route/cost master.
+  try {
+    const changed = await tx.jptTariff.deleteMany({where:{id,version:body.version}});
+    fail(changed.count === 1, 'Tarif berubah. Muat ulang sebelum menghapus.', 409);
+  } catch (error) {
+    if (['P2003','P2014'].includes(error.code)) fail(false, 'Tarif masih digunakan oleh relasi lain.', 409);
+    throw error;
+  }
+  await audit(tx,user,'JPT_TARIFF_DELETED','JptTariff',id);
+  return {id,deleted:true};
+}
+// Preserve the generic legacy cost endpoint; /cost-entry owns cost hard deletion.
+async function deactivateOperatingCost(tx, user, current, version) {
+  const {id} = current;
   const before = {...current};
-  const changed = await tx.jptTariff.updateMany({where:{id,version:body.version},data:{enabled:false,confirmationRequired:false,version:{increment:1}}});
+  const changed = await tx.jptTariff.updateMany({where:{id,version},data:{enabled:false,confirmationRequired:false,version:{increment:1}}});
   fail(changed.count === 1, 'Tarif berubah. Muat ulang sebelum menyimpan.', 409);
   const result = await tx.jptTariff.findUnique({where:{id}});
   await audit(tx,user,'JPT_TARIFF_DEACTIVATED','JptTariff',id,{before,after:result});
@@ -223,4 +239,4 @@ function estimate(bill, tariffs, tariffIds) {
   });
   return { lines, total:sum(lines,row=>row.amount).toFixed(2), currency:'IDR', warnings:['Calculation uses explicit container details when available; otherwise it uses the recorded 20/21/40 book quantities.',NOTICE] };
 }
-module.exports = { estimate, save, createOperatingEntry, saveCostEntry, deleteCostEntry, deactivate, NOTICE };
+module.exports = { estimate, save, createOperatingEntry, saveCostEntry, deleteCostEntry, remove, NOTICE };

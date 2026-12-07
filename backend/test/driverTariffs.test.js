@@ -6,6 +6,6 @@ test('retired driver tariff mutations return 410 without writes or changing hist
  await assert.rejects(master.save(tx,{role:'OPERATOR'},null,payload),e=>e.status===403);
  for(const body of [payload,{...payload,unitPrice:'0'},{...payload,enabled:false}])await assert.rejects(master.save(tx,director,null,body),e=>e.status===410);
  for(const body of [{version:99},{version:1,enabled:false},{version:1,unitPrice:'200'},{version:1,category:'OTHER',rateType:null}])await assert.rejects(master.save(tx,director,id,body),e=>e.status===410);
- await assert.rejects(master.deactivate(tx,director,id,{version:1}),e=>e.status===410);
+ await assert.rejects(master.remove(tx,director,id,{version:1}),e=>e.status===410);
  assert.equal(writes,0);assert.deepEqual(row,before);
 });

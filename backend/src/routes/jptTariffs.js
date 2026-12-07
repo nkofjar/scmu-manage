@@ -12,5 +12,5 @@ router.post('/cost-entry',authorize('ADMIN','SUPER_ADMIN'),route(async(req,res)=
 router.post('/operating-entry',authorize('ADMIN','SUPER_ADMIN'),route(async(req,res)=>res.status(201).json(await transaction(tx=>tariffs.createOperatingEntry(tx,req.user,req.body)))));
 router.post('/',authorize('ADMIN','SUPER_ADMIN'),route(async(req,res)=>res.status(201).json(await transaction(tx=>tariffs.save(tx,req.user,null,req.body)))));
 router.put('/:id',authorize('ADMIN','SUPER_ADMIN'),route(async(req,res)=>res.json(await transaction(tx=>tariffs.save(tx,req.user,req.params.id,req.body)))));
-router.delete('/:id',authorize('ADMIN','SUPER_ADMIN'),route(async(req,res)=>res.json(await transaction(tx=>tariffs.deactivate(tx,req.user,req.params.id,req.body)))));
+router.delete('/:id',authorize('ADMIN','SUPER_ADMIN'),route(async(req,res)=>res.json(await transaction(tx=>tariffs.remove(tx,req.user,req.params.id,req.body)))));
 module.exports=router;
