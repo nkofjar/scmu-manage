@@ -32,7 +32,7 @@ test('historical wage rows remain readable but generic and cost-entry edits and 
    for(const [url,body] of [[`/jpt-tariffs/${row.id}`,{version:8,description:'Rename',category}],[`/jpt-tariffs/cost-entry/rate/${row.id}`,{version:8,name:'Rename',category,rateType:'RK',unitPrice:'99'}]]) assert.equal((await request(url,body,'PUT')).status,410);
   }
   for(const url of [`/jpt-tariffs/${row.id}`,`/jpt-tariffs/cost-entry/rate/${row.id}`]) assert.equal((await request(url,{version:8},'DELETE')).status,410);
-  for(const run of [()=>service.save(prisma,user,row.id,{version:8,description:'Rename'}),()=>service.saveCostEntry(prisma,user,'rate',row.id,{version:8,name:'Rename',category:'OPERATING_COST',rateType:null,unitPrice:'99'}),()=>service.deactivate(prisma,user,row.id,{version:8}),()=>service.deleteCostEntry(prisma,user,'rate',row.id,{version:8})]) await assert.rejects(run,error=>error.status===410);
+  for(const run of [()=>service.save(prisma,user,row.id,{version:8,description:'Rename'}),()=>service.saveCostEntry(prisma,user,'rate',row.id,{version:8,name:'Rename',category:'OPERATING_COST',rateType:null,unitPrice:'99'}),()=>service.remove(prisma,user,row.id,{version:8}),()=>service.deleteCostEntry(prisma,user,'rate',row.id,{version:8})]) await assert.rejects(run,error=>error.status===410);
  }
  const list=await request('/jpt-tariffs',undefined,'GET');assert.equal(list.status,200);assert.equal(JSON.stringify(list.data.data),history);
  assert.equal(JSON.stringify(rows),before);assert.equal(writes,0);
@@ -434,53 +434,94 @@ test('service tariffs accept delivery routes without driver wage scopes and vali
  const empty=await request(`/jpt-tariffs/${saved.data.id}`,{version:edit.data.version,cargoType:''},'PUT');
  assert.equal(empty.status,200); assert.equal(empty.data.cargoType,null); assert.equal(rows.jptTariff.length,1);
 }));
-test('DELETE deactivates and audits tariffs without modifying historical snapshots or removing their IDs', () => withCatalogApp(async ({request,rows}) => {
- for(const [category,extra] of [['OTHER',{}],['OPERATING_COST',{rateType:'TONASE',unit:'TON',effectiveFrom:'2026-11-01',operatingCostTypeId:'fuel'}]]) {
-   rows.operatingCostType.push({id:'fuel',code:'FUEL',name:'Fuel',defaultUnit:'TON',isActive:true,version:1});
-   const saved=await request('/jpt-tariffs',{...base,...extra,code:category,category}); assert.equal(saved.status,201);
-   const historical={tariffId:saved.data.id,tariffSnapshot:JSON.parse(JSON.stringify(saved.data))}; const before=JSON.stringify(historical);
-   const disabled=await request(`/jpt-tariffs/${saved.data.id}`,{version:saved.data.version},'DELETE');
-   assert.equal(disabled.status,200); assert.equal(disabled.data.id,saved.data.id); assert.equal(disabled.data.enabled,false); assert.equal(disabled.data.confirmationRequired,false); assert.equal(disabled.data.version,saved.data.version+1);
-   assert.equal(disabled.data.unitPrice,saved.data.unitPrice); assert.equal(disabled.data.category,category);
-   const list=await request('/jpt-tariffs',undefined,'GET'); assert.equal(list.data.data.find(row=>row.id===saved.data.id).enabled,false);
-   assert.equal(JSON.stringify(historical),before);
-   const log=rows.activityLog.find(row=>row.action==='JPT_TARIFF_DEACTIVATED'&&row.entityId===saved.data.id);
-   assert.ok(log); assert.equal(log.entity,'JptTariff'); assert.equal(log.userId,'staff'); assert.equal(log.metadata.before.enabled,true); assert.equal(log.metadata.after.enabled,false); assert.equal(log.metadata.after.confirmationRequired,false);
+test('shipping DELETE permanently removes every shipping category while preserving routes masters and stored financial snapshots byte-for-byte', () => withCatalogApp(async ({request,rows,prisma}) => {
+ rows.route.push({id:'route',name:'Historical route',isActive:true,version:3});
+ rows.operatingCostType.push({id:'fuel',code:'FUEL',name:'Fuel',defaultUnit:'TON',isActive:true,version:1});
+ for(const category of ['OTHER','DO','CLEANING','LEGACY_CUSTOM']) {
+   const saved=await request('/jpt-tariffs',{...base,code:category,category,routeId:'route',operatingCostTypeId:'fuel'}); assert.equal(saved.status,201);
+   const snapshot=JSON.parse(JSON.stringify(saved.data));
+   // These are persisted JSON/text identities, not foreign keys to JptTariff.
+   rows.jobCharge=[{id:'charge',tariffKey:`bill:${saved.data.id}`,tariffSnapshot:{tariffId:saved.data.id,tariff:snapshot},actualAmount:'12.50'}];
+   rows.shipment=[{id:'shipment',registerData:{driverWorks:[{wageSnapshot:snapshot,revenueSnapshot:snapshot,expenseSnapshot:snapshot}]}}];
+   rows.invoice=[{id:'invoice',amount:'12.50',pdf:Buffer.from('immutable invoice pdf').toString('base64')}];
+   rows.payment=[{id:'payment',amount:'12.50',chargeId:'charge'}];
+   rows.payroll=[{id:'payroll',amount:'12.50',snapshot}];
+   const historical=()=>JSON.stringify({route:rows.route,operatingCostType:rows.operatingCostType,jobCharge:rows.jobCharge,shipment:rows.shipment,invoice:rows.invoice,payment:rows.payment,payroll:rows.payroll});
+   const before=Buffer.from(historical()),remove=prisma.jptTariff.deleteMany,logs=rows.activityLog.length;
+   let calls=0;
+   prisma.jptTariff.deleteMany=async args=>{calls++;assert.deepEqual(args,{where:{id:saved.data.id,version:1}});return remove(args);};
+   try {
+     const deleted=await request(`/jpt-tariffs/${saved.data.id}`,{version:1},'DELETE',category==='OTHER'?'ADMIN':'SUPER_ADMIN');
+     assert.equal(deleted.status,200,JSON.stringify(deleted)); assert.deepEqual(deleted.data,{id:saved.data.id,deleted:true});
+     assert.equal(calls,1);assert.equal(rows.jptTariff.some(row=>row.id===saved.data.id),false);
+     const list=await request('/jpt-tariffs',undefined,'GET'); assert.equal(list.status,200);assert.equal(list.data.data.some(row=>row.id===saved.data.id),false);
+     assert.equal((await request(`/jpt-tariffs/${saved.data.id}`,{version:1},'DELETE')).status,404);
+     assert.equal(calls,1);assert.equal(rows.activityLog.length,logs+1);
+     const log=rows.activityLog.at(-1);assert.equal(log.action,'JPT_TARIFF_DELETED');assert.equal(log.entity,'JptTariff');assert.equal(log.entityId,saved.data.id);assert.equal(log.userId,'staff');assert.deepEqual(log.metadata,{});
+     assert.deepEqual(Buffer.from(historical()),before);
+   } finally {prisma.jptTariff.deleteMany=remove;}
  }
- assert.equal(rows.jptTariff.length,2);
+ assert.equal(rows.jptTariff.length,0);
+}, {rollback:true}));
+test('legacy operating-cost generic DELETE still deactivates without using shipping or cost-entry hard deletion', () => withCatalogApp(async ({request,rows,prisma}) => {
+ rows.operatingCostType.push({id:'fuel',code:'FUEL',name:'Fuel',defaultUnit:'TON',isActive:true,version:1});
+ const saved=await request('/jpt-tariffs',{...base,category:'OPERATING_COST',unit:'TON',rateType:'TONASE',effectiveFrom:'2026-11-01',operatingCostTypeId:'fuel'});assert.equal(saved.status,201);
+ prisma.jptTariff.deleteMany=async()=>{assert.fail('Generic operating-cost DELETE must retain legacy behavior');};
+ const disabled=await request(`/jpt-tariffs/${saved.data.id}`,{version:1},'DELETE');
+ assert.equal(disabled.status,200);assert.equal(disabled.data.enabled,false);assert.equal(disabled.data.confirmationRequired,false);assert.equal(disabled.data.version,2);
+ assert.equal(disabled.data.unitPrice,saved.data.unitPrice);assert.equal(rows.jptTariff.length,1);assert.equal(rows.operatingCostType.length,1);
+ const list=await request('/jpt-tariffs',undefined,'GET');assert.equal(list.data.data[0].id,saved.data.id);assert.equal(list.data.data[0].enabled,false);
+ const log=rows.activityLog.at(-1);assert.equal(log.action,'JPT_TARIFF_DEACTIVATED');assert.equal(log.metadata.before.enabled,true);assert.equal(log.metadata.after.enabled,false);
 }));
-test('DELETE requires an administrator, exact version, and a version-only body before any mutation', () => withCatalogApp(async ({request,rows}) => {
+test('DELETE requires an administrator, exact version, and a version-only body before any mutation', () => withCatalogApp(async ({request,rows,prisma}) => {
  const saved=await request('/jpt-tariffs',base); const url=`/jpt-tariffs/${saved.data.id}`;
  const original=JSON.stringify(rows.jptTariff); const auditCount=rows.activityLog.length;
- for(const role of ['MANAGER','OPERATOR','VIEWER','FINANCE','STAFF']) assert.equal((await request(url,{version:1},'DELETE',role)).status,403);
+ for(const role of ['MANAGER','OPERATOR','VIEWER','FINANCE','STAFF','DIRECTOR']) {
+   assert.equal((await request(url,{version:1},'DELETE',role)).status,403);
+   await assert.rejects(()=>service.remove(prisma,{id:'staff',role},saved.data.id,{version:1}),error=>error.status===403);
+ }
  assert.equal((await request(url,{version:1},'DELETE',null)).status,401);
- for(const body of [{},{version:'1'},{version:0},{version:-1},{version:1.5},{version:null},{version:9007199254740992},{version:1,enabled:true},{version:1,confirmationRequired:true},{version:1,job:{deleteMany:{}}}]) assert.equal((await request(url,body,'DELETE')).status,422);
+ for(const body of [{},[],{version:'1'},{version:0},{version:-1},{version:1.5},{version:null},{version:9007199254740992},{version:1,enabled:true},{version:1,confirmationRequired:true},{version:1,category:'OTHER'},{version:1,job:{deleteMany:{}}}]) assert.equal((await request(url,body,'DELETE')).status,422);
  assert.equal((await request(url,{version:2},'DELETE')).status,409);
  assert.equal((await request('/jpt-tariffs/missing',{version:1},'DELETE')).status,404);
  assert.equal(JSON.stringify(rows.jptTariff),original); assert.equal(rows.activityLog.length,auditCount);
- const disabled=await request(url,{version:1},'DELETE','SUPER_ADMIN'); assert.equal(disabled.status,200);
- assert.equal((await request(url,{version:1},'DELETE')).status,409);
- assert.equal(rows.activityLog.length,auditCount+1); assert.equal(rows.jptTariff[0].version,2);
+ const deleted=await request(url,{version:1},'DELETE','SUPER_ADMIN'); assert.equal(deleted.status,200);
+ assert.equal((await request(url,{version:1},'DELETE')).status,404);
+ assert.equal(rows.activityLog.length,auditCount+1); assert.equal(rows.jptTariff.length,0);
 }));
-test('DELETE disables legacy unconfirmed tariffs without revalidating obsolete master scopes', () => withCatalogApp(async ({request,rows}) => {
+test('DELETE permanently removes previously disabled legacy shipping tariffs without revalidating obsolete master scopes', () => withCatalogApp(async ({request,rows}) => {
  rows.jptTariff.push({...base,id:'legacy',version:7,enabled:false,confirmationRequired:true,operatingCostTypeId:'retired',routeId:'deleted-master',cargoType:null});
  const response=await request('/jpt-tariffs/legacy',{version:7},'DELETE');
- assert.equal(response.status,200); assert.equal(response.data.enabled,false); assert.equal(response.data.confirmationRequired,false); assert.equal(response.data.version,8);
- assert.equal(response.data.routeId,'deleted-master'); assert.equal(response.data.operatingCostTypeId,'retired');
+ assert.equal(response.status,200); assert.deepEqual(response.data,{id:'legacy',deleted:true});assert.equal(rows.jptTariff.length,0);
+ assert.equal((await request('/jpt-tariffs',undefined,'GET')).data.data.length,0);
 }));
 test('DELETE compare-and-swap rejects a concurrent write without auditing success', () => withCatalogApp(async ({request,rows,prisma}) => {
  const saved=await request('/jpt-tariffs',base); const auditCount=rows.activityLog.length;
- const update=prisma.jptTariff.updateMany;
- prisma.jptTariff.updateMany=async args=>{
+ const remove=prisma.jptTariff.deleteMany;
+ prisma.jptTariff.deleteMany=async args=>{
    assert.deepEqual(args.where,{id:saved.data.id,version:1});
    rows.jptTariff[0].version=2; rows.jptTariff[0].description='Concurrent edit';
-   return update(args);
+   return remove(args);
  };
  try {
    const response=await request(`/jpt-tariffs/${saved.data.id}`,{version:1},'DELETE');
    assert.equal(response.status,409); assert.equal(rows.jptTariff[0].enabled,true); assert.equal(rows.jptTariff[0].description,'Concurrent edit'); assert.equal(rows.activityLog.length,auditCount);
- } finally { prisma.jptTariff.updateMany=update; }
+ } finally { prisma.jptTariff.deleteMany=remove; }
 }));
+test('shipping DELETE returns 409 on storage relation restrictions without catalog financial or audit side effects', () => withCatalogApp(async ({request,rows,prisma}) => {
+ const saved=await request('/jpt-tariffs',base);assert.equal(saved.status,201);
+ const remove=prisma.jptTariff.deleteMany,before=JSON.stringify(rows);
+ for(const code of ['P2003','P2014']) {
+   let called=false;prisma.jptTariff.deleteMany=async args=>{called=true;assert.deepEqual(args.where,{id:saved.data.id,version:1});throw Object.assign(new Error('Restricted relation'),{code});};
+   try {const response=await request(`/jpt-tariffs/${saved.data.id}`,{version:1},'DELETE');assert.equal(response.status,409,JSON.stringify(response));assert.equal(called,true);assert.equal(JSON.stringify(rows),before);}
+   finally {prisma.jptTariff.deleteMany=remove;}
+ }
+}, {rollback:true}));
+test('shipping DELETE rolls back removal if its success audit cannot be persisted', () => withCatalogApp(async ({request,rows,prisma}) => {
+ const saved=await request('/jpt-tariffs',base),before=JSON.stringify(rows);
+ prisma.activityLog.create=async()=>{throw new Error('Injected audit failure');};
+ const response=await request(`/jpt-tariffs/${saved.data.id}`,{version:1},'DELETE');assert.equal(response.status,500);assert.equal(JSON.stringify(rows),before);
+}, {rollback:true}));
 test('new service tariffs stay tax-free and historical tax survives unrelated edits but cannot be changed', () => withCatalogApp(async ({request,rows}) => {
  const {vatIncluded,...untaxed}=base;
  for(const body of [untaxed,{...untaxed,code:'EXPLICIT-TAX-FREE',vatIncluded:false,vatRate:null}]) {
