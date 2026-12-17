@@ -134,16 +134,7 @@ function UnifiedShipment({actor, autoOpen, onManualSaved, onSaved, buttonLabel})
         <Button onClick={finish}>{text('Simpan draf dan tutup')}</Button>
       </>}><p>{text('Draf dapat dilanjutkan di tab ini. Menutup editor tidak menyimpan pengiriman.')}</p></DetailModal>}
     </DetailModal>}
-    {!open&&<LegacyUploadRecovery onSaved={onSaved} disabled={save.locked}/>}
   </>;
-}
-
-function LegacyUploadRecovery({onSaved,disabled}) {
-  const text=useManualShipmentText(), [expanded,setExpanded]=useState(false);
-  return <details data-legacy-upload-recovery onToggle={event=>setExpanded(event.currentTarget.open)}>
-    <summary className="text-sm text-zinc-500 cursor-pointer">{text('Pemulihan unggahan lama (opsional)')}</summary>
-    {expanded&&<BatchTask resumeOnly blOnly createJourneys onSaved={onSaved} handoffDisabled={disabled}/>}
-  </details>;
 }
 
 function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=false, blOnly=false, buttonLabel, resumeOnly=false, handoffDisabled=false }) {

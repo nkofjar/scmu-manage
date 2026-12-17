@@ -60,6 +60,17 @@ export function stagedBillSource(value) {
     items: (list(container.items).some(record) ? container.items.filter(record) : [container]).map(itemFields),
   })) });
 
+  containers.forEach((container,index) => {
+    container._containerKey=`${value.id}:${index}`;
+    container._sourceIdentity=identityOf(container);
+  });
+  // Bind against the PDF's own unique source identity before any corrections.
+  packing.groups=packing.groups.map(group => {
+    const candidates=containers.filter(container => compareKey(container.number) === compareKey(group.containerNumber));
+    const unique=packing.groups.filter(item => compareKey(item.containerNumber) === compareKey(group.containerNumber)).length === 1;
+    const container=unique && candidates.length === 1 ? candidates[0] : null;
+    return container ? {...group,size:container.size,_containerKey:container._containerKey,_sourceIdentity:container._sourceIdentity} : group;
+  });
   const parent = value.splitSource;
   return { id: value.id, originalName: value.originalName, mimeType: value.mimeType, documentType: value.documentType, fields, packing, containers,
     pageCount: value.pageCount, split: value.split ? true : undefined, requiresBillSplit: value.requiresBillSplit === true,
@@ -94,7 +105,7 @@ export const billSourceConflicts = (row, source = row.blSource) => {
 export const canAttachBillSource = row => usableBillSource(row.blSource) && !billSourceConflicts(row);
 export const operationalBillContainers = row => row.blContainers ?? (canAttachBillSource(row) ? row.blSource.containers : []);
 export function detachBillSource(row) {
-  return {...row,blContainers:operationalBillContainers(row),blSource:null,blError:null};
+  return {...row,blContainers:operationalBillContainers(row),blSource:null,blError:null,blImportNotice:null};
 }
 export const manualSourceUnavailable = 'File perlu diunggah ulang. Isian Anda tetap ada.';
 // A status code alone says nothing about whether a save committed. Only accept
@@ -120,11 +131,56 @@ export function recoverUnavailableSources(draft, request, rejection) {
 }
 export const packingFromBill = row => row.billPacking && (!row.blSource ||
   canAttachBillSource(row) && row.blSource.id === row.billPacking.sourceId) ? row.billPacking.draft : null;
-export const activePacking = row => row.excelPacking ? row.excelPacking : packingFromBill(row) ?? row.packing;
+// Binding is created only from the PDF's own rows (or explicit manual edits),
+// never from an independent Excel number. It survives reordering and renames.
+const identityOf = container => Object.fromEntries(['number','seal','size','containerType'].map(key => [key,container[key] || '']));
+const sameIdentity = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+const boundGroup = container => ({...emptyGroup(),containerNumber:container.number,seal:container.seal,
+  containerType:container.containerType,size:container.size,_containerKey:container._containerKey,_sourceIdentity:container._sourceIdentity});
+export function unifiedBillPacking(row) {
+  const draft = packingFromBill(row) ?? row.packing ?? emptyManualPacking();
+  const missing = operationalBillContainers(row).filter(container => !draft.groups.some(group => group._containerKey === container._containerKey && container._containerKey));
+  if (!missing.length) return draft;
+  const groups = draft.groups.filter(group => hasText(group,manualGroupFields) || group.items.some(item => hasText(item,manualItemFields)));
+  return {...draft,groups:[...groups,...missing.map(boundGroup)]};
+}
+export const activePacking = row => row.excelPacking ?? unifiedBillPacking(row);
+export function changeBillPacking(row, draft) {
+  const previous = unifiedBillPacking(row);
+  let containers = operationalBillContainers(row).map(container => ({...container}));
+  const groups = draft.groups.map(group => {
+    const old = previous.groups.find(item => item._containerKey && item._containerKey === group._containerKey);
+    if (group._containerKey) {
+      const container = containers.find(item => item._containerKey === group._containerKey);
+      const ownsSource = row.blSource && row.blSource.id === row.billPacking?.sourceId && group._containerKey.startsWith(`${row.blSource.id}:`);
+      const source = ownsSource ? row.blSource.containers.find(item => item._containerKey === group._containerKey) : null;
+      if (!old || !container || !sameIdentity(group._sourceIdentity,container._sourceIdentity) ||
+          !sameIdentity(old._sourceIdentity,container._sourceIdentity) || ownsSource && (!source || !sameIdentity(identityOf(source),container._sourceIdentity))) {
+        throw Error('Ikatan identitas kontainer sumber tidak dapat diverifikasi.');
+      }
+      Object.assign(container,{number:group.containerNumber,seal:group.seal,containerType:group.containerType,size:group.size ?? container.size});
+      return group;
+    }
+    // Typing a new manual identity is explicit operational entry. Merely
+    // displaying/importing existing PL rows never calls this promotion path.
+    if (nullable(group.containerNumber) && !previous.groups.includes(group) && !previous.groups.some(item => item === group ||
+        !item._containerKey && item.containerNumber === group.containerNumber)) {
+      const container = {number:group.containerNumber,seal:group.seal,containerType:group.containerType,size:group.size || '',goodsDescription:'',_containerKey:crypto.randomUUID()};
+      container._sourceIdentity=identityOf(container); containers.push(container);
+      return {...group,_containerKey:container._containerKey,_sourceIdentity:container._sourceIdentity};
+    }
+    return group;
+  });
+  const removed = new Set(previous.groups.filter(group => group._containerKey && !groups.some(item => item._containerKey === group._containerKey)).map(group => group._containerKey));
+  containers=containers.filter(container => !removed.has(container._containerKey));
+  const next={...draft,groups};
+  return {...row,blContainers:containers,...(packingFromBill(row) ? {billPacking:{...row.billPacking,draft:next}} : {
+    packing:next,packingIdentityOnly:row.packingIdentityOnly || !row.packing && operationalBillContainers(row).length > 0,
+  })};
+}
 export function changeActivePacking(row, draft) {
   if (row.excelPacking) return {...row, excelPacking:draft};
-  if (packingFromBill(row)) return {...row, billPacking:{...row.billPacking,draft}};
-  return {...row,packing:draft};
+  return changeBillPacking(row,draft);
 }
 const hasText = (row, keys) => keys.some(key => nullable(row[key]));
 const compatible = (a, b, key) => !compareKey(a[key]) || !compareKey(b[key]) || compareKey(a[key]) === compareKey(b[key]);
@@ -147,22 +203,33 @@ function fillPacking(current, source) {
   const sameItem = (a,b) => compatible(a,b,'description') && compatible(a,b,'unit');
   return {...fillBlank(current,source,['sender']), groups:fillRows(current.groups,
     source.groups.filter(group => hasText(group,manualGroupFields) || group.items.some(item => hasText(item,manualItemFields))),
-    (a,b) => sameGroup(a,b) && compareKey(a.containerNumber) && compareKey(a.containerNumber) === compareKey(b.containerNumber),
+    (a,b) => (!b._containerKey || a._containerKey === b._containerKey) && sameGroup(a,b) && compareKey(a.containerNumber) && compareKey(a.containerNumber) === compareKey(b.containerNumber),
     a => !hasText(a,manualGroupFields) && !a.items.some(item => hasText(item,manualItemFields)),
-    (a,b) => ({...fillBlank(a,b,manualGroupFields), items:fillRows(a.items,b.items.filter(item => hasText(item,manualItemFields)),
+    (a,b) => ({...fillBlank(a,b,manualGroupFields), ...(b._containerKey && {_containerKey:b._containerKey,_sourceIdentity:b._sourceIdentity,size:b.size}), items:fillRows(a.items,b.items.filter(item => hasText(item,manualItemFields)),
       (x,y) => sameItem(x,y) && compareKey(x.description) && compareKey(x.description) === compareKey(y.description),
       x => !hasText(x,manualItemFields), (x,y) => fillBlank(x,y,manualItemFields), emptyItem)}), emptyGroup)};
 }
 
 export function applyBillSource(row, source) {
   if (!usableBillSource(source) || billSourceConflicts(row,source)) return {...row, blSource:source};
+  if (row.blSource?.id === source.id && row.billPacking?.sourceId === source.id) return row;
   const fields = fillBlank(row.fields, source.fields, Object.keys(manualBillFields));
   // Route, voyage, aggregates and gross weights are never Packing List items.
   const cargo = source.packing.groups.some(group => group.items.some(item => hasText(item, manualItemFields)));
   const current = packingFromBill(row) ?? row.packing;
-  return {...row, fields, blSource:source, blContainers:row.blContainers?.length ? row.blContainers : null, billPacking:cargo || hasPackingDraft({packing:current}) ? {
-    sourceId:source.id, draft:fillPacking(current,source.packing),
-  } : null};
+  const existing = operationalBillContainers(row);
+  // A staging ID, filename, extracted number or even equal extracted facts do
+  // not prove identical original bytes. Never match or append a new PDF's rows
+  // onto operator work. Retain the entire working set (including renames and
+  // intentional deletions) and attach the new original independently instead.
+  const retain = Boolean(existing.length || row.billPacking || current?.groups.some(group =>
+    hasText(group,manualGroupFields) || group.items.some(item => hasText(item,manualItemFields))));
+  return {...row, fields, blSource:source, blContainers:retain ? existing : source.containers,
+    blImportNotice:retain ? 'Isian kontainer dan barang Anda dipertahankan. Rincian PDF baru tidak digabungkan atau ditambahkan. Periksa dokumen asli dan koreksi isian secara manual bila perlu.' : null,
+    billPacking:{sourceId:source.id,
+      identityOnly:retain ? (row.billPacking?.identityOnly ?? row.packingIdentityOnly ?? false) : !cargo && !hasPackingDraft({packing:current}),
+      draft:retain ? (current ?? unifiedBillPacking(row)) : fillPacking(current,source.packing),
+    }};
 }
 
 export function applyPackingSource(row, source) {
@@ -172,14 +239,15 @@ export function applyPackingSource(row, source) {
 }
 
 export function billPaperDraft(row) {
-  const source = activeBillSource(row);
-  const pdf = row && canAttachBillSource(row);
-  const packing = pdf ? source.packing : emptyManualPacking();
+  const packing = row ? unifiedBillPacking(row) : emptyManualPacking();
   return {...packing, sender:row?.fields.shipperName || '', groups:packing.groups.map(group => ({...group, recipient:row?.fields.consigneeName || ''}))};
 }
 export const splitPending = row => Boolean(row?.splitLocked || activeBillSource(row)?.split);
 export const hasUnresolvedSource = row => Boolean(row.blReading || row.packingReading || splitPending(row));
-export const hasPackingToSave = row => hasPackingDraft({packing:activePacking(row)}) || Boolean(row.packingSource);
+const hasBillPackingToSave = row => (packingFromBill(row) ? row.billPacking.identityOnly : row.packingIdentityOnly)
+  ? Boolean((packingFromBill(row) ?? row.packing)?.groups.some(group => group.items.some(item => hasText(item,manualItemFields))))
+  : hasPackingDraft({packing:packingFromBill(row) ?? row.packing});
+export const hasPackingToSave = row => Boolean(row.excelPacking ? hasPackingDraft({packing:row.excelPacking}) : hasBillPackingToSave(row)) || Boolean(row.packingSource);
 const packingIsInvalid = packing => packing.groups.some(group => group.items.some(item => invalidQuantity(item.quantity)));
 
 export function manualShipmentPayload(draft, operationId) {
@@ -198,7 +266,7 @@ export function manualShipmentPayload(draft, operationId) {
     }
     // The independent PL drafts survive detaching either original. Attachment
     // IDs determine provenance, not which editable draft is submitted.
-    const pdfPacking = row.excelPacking ? packingFromBill(row) : null;
+    const pdfPacking = row.excelPacking && hasBillPackingToSave(row) ? (packingFromBill(row) ?? row.packing) : null;
     if ([packing,pdfPacking].some(draft => draft && packingIsInvalid(draft))) throw Error('Jumlah barang harus berupa angka nonnegatif.');
     return { bill: registerPayload({ ...fields, ...(containers.length && {containers}), register: {cargoDescription} }), packingList: hasPackingToSave(row) ? cleanDraft(packing || emptyManualPacking()) : null,
       ...(hasPackingDraft({packing:pdfPacking}) ? {blPackingDraft:cleanDraft(pdfPacking)} : {}),
