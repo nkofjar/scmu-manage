@@ -14,6 +14,14 @@ Tidak ada banner kelengkapan agregat sebagai syarat tambahan. Validasi formulir/
 
 ## Packing List seragam dari B/L Tanto, SPIL, dan Temas
 
+Halaman **Tambah pengiriman** tidak menampilkan antrean maupun dropdown pemulihan unggahan lama. PDF dan Excel merupakan sumber editor, bukan pekerjaan unggahan terpisah. Menghapus kontrol pemulihan tidak menghapus file atau koreksi historis; membuka, menutup, dan membuka kembali editor baru tidak membaca atau mengubah antrean lama.
+
+Data B/L hanya meminta nomor, pengirim, dan penerima; tidak ada kolom **Uraian muatan** tambahan. Ringkasan asli B/L tetap disimpan sebagai informasi sumber. Area **Kontainer & rincian barang** menyatukan identitas kontainer dengan barang di bawahnya. Koreksi identitas kontainer dari PDF diteruskan ke data operasional melalui ikatan sumber yang sama, bukan posisi baris atau pencocokan nomor. Nomor kontainer manual yang dimasukkan secara eksplisit menjadi identitas operasional. Rincian Excel tetap berada pada cabang sumber tersendiri; nomor yang sama tidak otomatis mencocokkan atau menimpa data B/L. PDF yang hanya berisi identitas/ringkasan tidak otomatis menghasilkan Packing List tersimpan tanpa rincian barang.
+
+Jika sudah ada isian kontainer atau barang, unggahan PDF berikutnya mempertahankan seluruh isian tersebut tanpa menambahkan atau mencocokkan baris PDF baru; pemberitahuan mengarahkan pengguna memeriksa dokumen asli dan melakukan koreksi bila perlu. Lampiran tetap dapat disimpan sebagai sumber. Rincian manual/PDF yang diedit pada cabang terpisah dari Excel ikut disimpan secara independen, bukan dibuang atau digabungkan ke PL Excel.
+
+Jika server memastikan sumber sementara hilang atau kedaluwarsa **sebelum penulisan**, hanya referensi lampiran yang dilepas; isian, koreksi kontainer, dan rincian PDF/Excel tetap ada. Unggah pengganti atau simpan secara eksplisit tanpa lampiran tersebut. Respons simpan yang belum pasti tetap harus diperiksa, bukan dianggap gagal. **Buang perubahan** meminta pembersihan staging milik pengguna yang belum disimpan melalui antrean pembersihan berbasis referensi; tidak langsung menghapus file fisik atau dokumen bisnis yang sudah tersimpan.
+
 Unggah B/L baru, periksa hasil pembacaan dan file asli, lalu simpan pada pengiriman yang tepat. Rekap kapal memakai satu format **PACKING LIST KANTOR C**, tetapi rincian sumber tetap dibedakan:
 
 - **Tanto:** tabel barang dan berat dibaca per kontainer. Tipe asli dipertahankan. Angka berat tanpa satuan tidak dikonversi menjadi kg atau ton; perbedaan segel pada kolom dengan catatan muatan tetap ditandai.

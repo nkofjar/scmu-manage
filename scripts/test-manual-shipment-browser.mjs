@@ -9,6 +9,10 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkPage } from './browser-check.mjs';
+import { execFileSync } from 'node:child_process';
+// Keep ownership regressions bounded while exercising the real mounted store.
+execFileSync(process.execPath,[fileURLToPath(new URL('./test-manual-source-ledger.mjs',import.meta.url))],{stdio:'inherit'});
+execFileSync(process.execPath,[fileURLToPath(new URL('./test-manual-unified-containers.mjs',import.meta.url))],{stdio:'inherit'});
 
 const root = fileURLToPath(new URL('../frontend/', import.meta.url));
 const require = createRequire(new URL('../frontend/package.json', import.meta.url));
@@ -21,7 +25,7 @@ await mkdir(output, { recursive: true });
 const chrome = process.env.SCMU_TEST_BROWSER || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/snap/bin/chromium');
 await access(chrome);
 process.chdir(root);
-const tracked = ['App.jsx', 'pages/Shipments/Journeys.jsx', 'pages/BL/DocumentBatch.jsx', 'pages/BL/ShipmentBatchWorkspace.jsx', 'pages/BL/shipmentBatchWorkspace.css', 'pages/BL/ManualShipmentEntry.jsx', 'pages/BL/manualShipmentModel.mjs', 'pages/BL/manualShipmentText.mjs', 'pages/BL/packingListEditorModel.mjs', 'pages/BL/packingPhotoPrint.mjs', 'pages/BL/registerModel.mjs', 'i18n/bl.mjs', 'i18n/LanguageContext.jsx', 'components/jpt/Workspace.jsx', 'components/jpt/DocumentPreview.jsx','pages/BL/BLPageSplit.jsx'];
+const tracked = ['App.jsx', 'pages/Shipments/Journeys.jsx', 'pages/BL/DocumentBatch.jsx', 'pages/BL/ShipmentBatchWorkspace.jsx', 'pages/BL/shipmentBatchWorkspace.css', 'pages/BL/ManualShipmentEntry.jsx', 'pages/BL/manualShipmentModel.mjs', 'pages/BL/shipmentSourceLedger.mjs', 'pages/BL/manualShipmentText.mjs', 'pages/BL/packingListEditorModel.mjs', 'pages/BL/packingPhotoPrint.mjs', 'pages/BL/registerModel.mjs', 'i18n/bl.mjs', 'i18n/LanguageContext.jsx', 'components/jpt/Workspace.jsx', 'components/jpt/DocumentPreview.jsx','pages/BL/BLPageSplit.jsx'];
 const fingerprint = async () => Object.fromEntries(await Promise.all(tracked.map(async file => [file,
   await readFile(path.join(root, 'src', file)).then(data => createHash('sha256').update(data).digest('hex'), error => { if (error.code !== 'ENOENT') throw error; return 'absent'; }),
 ])));
@@ -62,6 +66,7 @@ function syntheticApi() {
         return {data:{sessionId:qualifying}};
       }
       const splitRead=url.match(/^\/bl-imports\/batch\/([^/]+)$/)?.[1];
+      if (splitRead==='retained-legacy-draft') throw error(404,{message:'Pratinjau unggahan tidak ditemukan.'});
       if (splitRead && state.splitReadback?.has(splitRead)) return {data:copy(state.splitReadback.get(splitRead))};
       if (/^\/journeys\/5e044947-4269-46af-947d-/.test(url) && !url.endsWith('/deadlines')) { const id=url.split('/').at(-1);return {data:{id,bills:[],files:[],origins:[],data:{periodConfirmed:true},number:id}}; }
       if (/^\/journeys\/(?:5e044947-4269-46af-947d-[a-f0-9]{12}|navigation-fixture)\/deadlines(?:\?|$)/.test(url)) return {data:{}};
@@ -75,10 +80,10 @@ function syntheticApi() {
       return deny('GET', url);
     },
     async post(url, body) {
-      if (url === '/bl-imports/batch/file' || url === endpoint + '/packing-source') {
+      if (url === '/journeys/manual-entry/pdf-source' || url === endpoint + '/packing-source') {
         const file = body.get('file');
         if (!(body instanceof FormData) || Array.from(body.keys()).join() !== 'file' || !(file instanceof File) || !file.name.startsWith('SYNTHETIC-')) throw Error('Unexpected source');
-        const fileName = file.name, bytes = await file.text(), isBL = url === '/bl-imports/batch/file';
+        const fileName = file.name, bytes = await file.text(), isBL = url === '/journeys/manual-entry/pdf-source';
         if (bytes !== (isBL ? originalPdf(fileName) : 'offline excel bytes ' + fileName)) throw Error('Only synthetic sources allowed');
         state.calls.push({ method:'POST',url,fileName });
         if (state.fileGates?.[fileName]) await state.fileGates[fileName];
@@ -87,6 +92,8 @@ function syntheticApi() {
           const multiple=code==='split'||code==='multi';
           const row = { id:idFor(code+'-bl'), originalName:fileName, mimeType:file.type, documentType:code==='notbl'?'DELIVERY_ORDER':'BILL_OF_LADING', pageCount:multiple?2:1, ...(multiple?{requiresBillSplit:true}:{}) ,
             fields:{billNumber:'BL-'+code, shipperName:'PDF sender '+code, consigneeName:'PDF recipient '+code, vesselName:'Ignore vessel', voyageNumber:'Ignore voyage', portOfLoading:'Ignore origin', portOfDischarge:'Ignore destination', carrierName:'Ignore carrier', cargoGroups:[{description:'PDF cargo '+code}], containers:[{number:'PDF-CONTAINER-'+code, seal:'PDF-SEAL-'+code, containerType:'40HC', goodsDescription:code==='summary'?null:'Cargo detail '+code, sourceWeight:'850', sourceWeightUnit:'KG'}]},warnings:[],targets:[] };
+          if (code==='cancel-replacement') {row.fields.billNumber='BL-cancel';row.fields.containers=[{number:'PDF-CONTAINER-cancel',seal:'NEW-SOURCE-SEAL',goodsDescription:'New source cargo'}];}
+          if (code==='manualcollision') {row.fields.billNumber='MANUAL-COLLISION';row.fields.containers=[{number:'MANUAL-ONE',seal:'PDF-SEAL',goodsDescription:'Do not merge PDF cargo'}];}
           if (code==='cargo') row.fields.containers.push({number:'PDF-SECOND-CONTAINER',size:'21',items:[{description:'Explicit cartons',packages:12,packageUnit:'BOX'}]});
           if (['pda','xla'].includes(code)) row.fields.containers=[{number:'SHARED-CNTR',seal:'PDF-SEAL',containerType:'40 HC',size:'45',goodsDescription:'PDF-only cargo',sourceWeight:'850'}];
           state.uploads.set(row.id,{...row,bytes:file});return {data:copy(row)};
@@ -101,6 +108,17 @@ function syntheticApi() {
       }
       if (url === endpoint) (state.exactCommands ||= []).push(JSON.stringify(body));
       state.calls.push({ method:'POST',url,body:body?.bills?.[0]?.packingList?.groups?.[0]?.items?.length > 100 ? {operationId:body.operationId} : copy(body) });
+      if(url===endpoint+'/staging/discard') {
+        const ids=body.sessionIds;
+        const invalid=reason=>{state.forbidden.push(['POST',url,reason]);throw Error(reason);};
+        if(Object.keys(body).join()!=='sessionIds'||!Array.isArray(ids)||!ids.length||ids.length>100||new Set(ids).size!==ids.length)invalid('Cleanup requires 1..100 unique source IDs');
+        const claimed=new Set((state.exactCommands||[]).map(value=>JSON.parse(value)).filter(command=>state.jobs.has(command.operationId)).flatMap(command=>command.bills.flatMap(row=>[row.blSourceSessionId,row.packingSourceSessionId]).filter(Boolean)));
+        if(ids.some(id=>claimed.has(id)))invalid('Must not clean a potentially claimed source');
+        for(const id of ids)if([...state.uploads.values()].some(row=>row.splitSource?.sessionId===id))invalid('Split children must retire before their parent');
+        for(const id of ids)if(!state.uploads.has(id)&&!state.packingSources.has(id))invalid('Unknown or repeated cleanup source');
+        for(const id of ids){state.uploads.delete(id);state.packingSources.delete(id);}
+        return {data:{discardedSessionIds:ids,missingSessionIds:[],cleanupPending:true}};
+      }
       if (url === '/bl-imports/batch/'+idFor('split-bl')+'/split') {
         if (JSON.stringify(body.ranges)!==JSON.stringify([{start:1,end:1},{start:2,end:2}])) return deny('POST',url);
         const parent = state.uploads.get(idFor('split-bl'));
@@ -150,8 +168,8 @@ async function exercise(language) {
   const field = key => manual()?.querySelector('[name="' + key + '"]');
   const fill = async (key, value) => {
     const node = await wait(() => { const n = field(key); return visible(n) && !n.matches(':disabled') && n; }, key);
-    Object.getOwnPropertyDescriptor(node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(node, value);
-    node.dispatchEvent(new Event('input', { bubbles: true })); await pause(30);
+    Object.getOwnPropertyDescriptor(node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : node instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value').set.call(node, value);
+    node.dispatchEvent(new Event(node instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })); await pause(30);
   };
   const buttons = {
     open: tr('Tambah pengiriman', 'Add shipment'), manual: tr('Isi manual', 'Enter manually'), upload: tr('Unggah B/L', 'Upload B/Ls'),
@@ -212,13 +230,15 @@ async function exercise(language) {
     equal(location.pathname, '/bl-register', 'legacy route redirects to mounted register');
     verify(visible(manual()) && !button(buttons.manual) && !button(buttons.upload), 'unified workspace opens directly without shipment source modes');
     verify(!dialog().querySelector('[data-batch-summary]') && dialog().querySelector('[data-packing-editor-paper]'), 'KANTOR C placeholder is the default preview');
+    verify(!dialog().querySelector('[data-batch-drafts]')&&!state.calls.some(call=>call.method==='GET'&&call.url.startsWith('/bl-imports/batch/')),'new editor neither mounts nor hydrates the legacy upload queue');
     equal(manual().querySelectorAll('[name="origin"]').length, 1, 'exactly one voyage-owned origin');
     verify(!field('billNumber') && !field('blFile') && !field('packingFile'), 'no source pickers without a B/L');
     await readPaper(['PENGIRIM','PENERIMA'],[]);
     await fill('vesselName','Fixture vessel');await fill('voyageNumber','37/26');await fill('period','2026-10');
     await fill('origin','Explicit origin');await fill('destination','Explicit destination');await fill('departureDate','2026-10-14');await fill('arrivalDate','2026-10-16');
     await click(buttons.add);
-    equal([...manual().querySelectorAll('[data-unified-bill-fields] [name]')].map(n=>n.name),['billNumber','shipperName','consigneeName','cargoDescription'],'exact four B/L fields');
+    equal([...manual().querySelectorAll('[data-unified-bill-fields] [name]')].map(n=>n.name),['billNumber','shipperName','consigneeName'],'exact three B/L fields; cargo summary input retired');
+    verify(!field('cargoDescription') && !manual().querySelector('[data-unified-bl-containers]'),'no extra summary input or duplicate operational panel');
     const billSection = field('billNumber').closest('[data-unified-bill]');
     verify(['sender','recipient','description','quantity','unit','containerNumber'].every(key=>visible(field(key))&&!field(key).matches(':disabled')&&billSection.contains(field(key))),'B/L and editable cargo fields are available together immediately');
     verify(!button(tr('Isi B/L manual','Enter B/L manually'))&&!button(buttons.manual)&&!button(buttons.seed)&&!button(tr('Tambah Packing List','Add Packing List')),'no manual or packing activation buttons');
@@ -237,8 +257,18 @@ async function exercise(language) {
     verify(field('blFile').disabled,'cancelling detach retains the original');
     await click(detach);await click(buttons.confirm);
     equal([field('billNumber').value,field('description').value],['BL-cancel','Cargo detail cancel'],'detaching original does not erase populated inputs');
+    await fill('seal','OPERATOR-RETAINED');
+    dataFile(field('blFile'),'SYNTHETIC-cancel-replacement.pdf',true);
+    await wait(()=>manual().querySelector('[data-bl-import-notice]'),'replacement source explains retained operations');
+    equal([...manual().querySelectorAll('[name="containerNumber"]')].map(n=>n.value),['PDF-CONTAINER-cancel'],'new session does not append the equal-number original');
+    equal([field('seal').value,field('description').value],['OPERATOR-RETAINED','Cargo detail cancel'],'replacement PDF cannot overwrite corrected operations or cargo');
+    await original('SYNTHETIC-cancel-replacement.pdf');
+    verify(manual().querySelector('[data-bl-import-notice]').textContent.includes(tr('dipertahankan','retained')),'replacement guidance remains visible after original preview');
     await click(tr('Kosongkan rincian barang','Clear cargo details'));await click(buttons.confirm);
-    await fill('billNumber','');await fill('shipperName','Manual A sender');await fill('consigneeName','');await fill('cargoDescription','');
+    // Clearing cargo preserves the existing operational identity. Start a new
+    // B/L rather than recycling a different PDF's retained operations.
+    window.confirm=()=>true;await click(tr('Hapus B/L dari draf','Remove B/L from draft'));await click(buttons.add);
+    await fill('billNumber','');await fill('shipperName','Manual A sender');await fill('consigneeName','');
     const aFile=field('blFile'), releaseA=setGate('SYNTHETIC-a.pdf');
     const retained=aFile[Object.keys(aFile).find(k=>k.startsWith('__reactProps$'))].onChange;
     dataFile(aFile,'SYNTHETIC-a.pdf',true);
@@ -248,13 +278,14 @@ async function exercise(language) {
     const stale=new DataTransfer();stale.items.add(new File(['unused'],'SYNTHETIC-wrong-owner.pdf',{type:'application/pdf'}));
     aFile.files=stale.files;retained({currentTarget:aFile});await pause(50);
     verify(!writes().some(c=>c.fileName==='SYNTHETIC-wrong-owner.pdf'),'retained A picker cannot send a file under B');
-    await fill('billNumber','BL-b');await fill('shipperName','Manual B');await fill('cargoDescription','Manual B cargo');
+    await fill('billNumber','BL-b');await fill('shipperName','Manual B');
     await fill('sender','Independent B PL');await fill('description','Manual cargo B');await fill('quantity','0,5');await fill('unit','BOX');
+    await fill('containerNumber','MANUAL-B-IDENTITY');await fill('seal','MANUAL-B-SEAL');await fill('size','20');
     releaseA();await wait(()=>!button(buttons.save).disabled,'completed read is parked on A');
     verify(!manual().querySelector('[data-unified-bl-source]')&&field('sender').value==='Independent B PL'&&field('billNumber').value==='BL-b','A completion does not land on B');
     await readPaper(['Independent B PL','Manual cargo B','0,5 BOX'],['PDF sender a','PDF cargo a','Manual B cargo']);
     await chooseBill(1);
-    equal(['billNumber','shipperName','consigneeName','cargoDescription'].map(key=>field(key).value),['BL-a','Manual A sender','PDF recipient a','PDF cargo a'],'PDF fills only blank B/L fields');
+    equal(['billNumber','shipperName','consigneeName'].map(key=>field(key).value),['BL-a','Manual A sender','PDF recipient a'],'PDF fills only blank visible B/L fields');
     equal(['sender','recipient','description','containerNumber','seal','containerType','quantity','unit'].map(key=>field(key).value),['PDF sender a','PDF recipient a','Cargo detail a','PDF-CONTAINER-a','PDF-SEAL-a','40HC','',''],'explicit cargo and container data are editable; gross weight is not item quantity');
     verify(packingCount()==='2 B/L · 2 Packing List'&&!button(buttons.save).disabled,'recognized single B/L and incomplete cargo can be saved without PDF review');
     verify(!button(buttons.reviewed)&&!button(buttons.useBL),'ordinary PDF review/confirmation buttons are absent');
@@ -273,10 +304,10 @@ async function exercise(language) {
     verify(!dialog().querySelector('[data-batch-original] iframe')&&!button(buttons.save).disabled,'invalid preview never enters the iframe or gates Save');
     await click(tr('Kembali ke draf KANTOR C','Back to the KANTOR C draft'));await mobilePanel(buttons.data);
     state.originalInvalid=false;
-    await fill('shipperName','Corrected PDF sender');await fill('cargoDescription','Corrected PDF summary');await fill('description','Corrected PDF detail');
+    await fill('shipperName','Corrected PDF sender');await fill('description','Corrected PDF detail');
     await readPaper(['PDF sender a','Corrected PDF detail'],['Corrected PDF summary','Cargo detail a']);
     await original('SYNTHETIC-a.pdf');
-    equal([field('shipperName').value,field('cargoDescription').value,field('description').value],['Corrected PDF sender','Corrected PDF summary','Corrected PDF detail'],'viewing original leaves all edits untouched');
+    equal([field('shipperName').value,field('description').value],['Corrected PDF sender','Corrected PDF detail'],'viewing original leaves all edits untouched');
     equal([field('billNumber').value,field('origin').value,field('destination').value,field('vesselName').value],['BL-a','Explicit origin','Explicit destination','Fixture vessel'],'PDF imports no ports or voyage fields');
     await fill('sender','Manual A PL');await fill('description','Manual A detail');await fill('shipperName','Later B/L edit');await fill('consigneeName','Edited A recipient');
     equal([field('sender').value,field('description').value],['Manual A PL','Manual A detail'],'later B/L edits never auto-overwrite cargo details');
@@ -292,7 +323,7 @@ async function exercise(language) {
     const excelLink=await wait(()=>manual().querySelector('[data-unified-packing-source] a[download]'),'local Excel original');
     equal([excelLink.download,await (await fetch(excelLink.href)).text()],['SYNTHETIC-a.xlsx','offline excel bytes SYNTHETIC-a.xlsx'],'local Excel original bytes are scoped and untouched');
     equal([field('sender').value,field('description').value,field('containerNumber').value],['Excel sender a','Excel cargo a','EXCEL-CNTR-a'],'Excel never absorbs the PDF draft or edits to its source rows');
-    const separate = [...manual().querySelectorAll('[data-unified-packing] summary')].find(node=>node.textContent===tr('Rincian terpisah dari PDF B/L','Separate B/L PDF details'));
+    const separate = [...manual().querySelectorAll('[data-unified-packing] summary')].find(node=>node.textContent===tr('Kontainer B/L / manual (terpisah dari Excel)','B/L / manual containers (separate from Excel)'));
     verify(separate,'separate PDF cargo is discoverable');
     separate.click();
     const retainedPdf = await wait(()=>manual().querySelector('[data-unified-pdf-packing]'),'open separate PDF fallback');
@@ -318,7 +349,7 @@ async function exercise(language) {
     await click(buttons.add);dataFile(field('blFile'),'SYNTHETIC-split.pdf',true);
     await wait(()=>!button(buttons.save).disabled && manual().querySelector('[data-unified-bl-source]'),'multi-B/L source classified');
     verify(field('billNumber').value==='' && !button(buttons.useBL),'multiple B/L references never prefill a single B/L');
-    await fill('cargoDescription','Explicit parent cargo edit');
+    await fill('shipperName','Explicit parent sender edit');
     dataFile(field('packingFile'),'SYNTHETIC-split.xlsx',false);
     await wait(()=>field('sender').value==='Excel sender split','Excel fills the parent PL immediately');
     await click(tr('Pisahkan PDF per B/L','Split PDF by B/L'));
@@ -332,7 +363,7 @@ async function exercise(language) {
     const loss=tr('Saya setuju membuang isian draf B/L dan Packing List dari B/L sumber ini. Data tidak akan disalin ke hasil pisah.','I agree to discard this source B/L’s draft fields and Packing List. Neither will be copied to the split drafts.');
     verify(split.textContent.includes('SYNTHETIC-split.xlsx'),'Scoped consent names the independent applied Excel file');
     await click(buttons.close);
-    equal([field('cargoDescription').value,field('sender').value],['Explicit parent cargo edit','Excel sender split'],'Closing split keeps both independent drafts');
+    equal([field('shipperName').value,field('sender').value],['Explicit parent sender edit','Excel sender split'],'Closing split keeps both independent drafts');
     verify(!writes().some(c=>c.url.endsWith('/split')),'Undecided split sends no POST');
     await click(tr('Pisahkan PDF per B/L','Split PDF by B/L'));
     const consentToSplit=async()=>{
@@ -342,14 +373,14 @@ async function exercise(language) {
     await consentToSplit();state.rejectSplit=true;await click(confirmSplit);
     verify(dialog().textContent.includes('Synthetic protected PDF')&&button(confirmSplit).disabled,'Definite split rejection shows corrective error and revokes consent');
     await click(buttons.close);
-    verify(!field('cargoDescription').matches(':disabled')&&field('cargoDescription').value==='Explicit parent cargo edit'&&field('sender').value==='Excel sender split','Definite split rejection preserves and unlocks the exact parent draft');
+    verify(!field('shipperName').matches(':disabled')&&field('shipperName').value==='Explicit parent sender edit'&&field('sender').value==='Excel sender split','Definite split rejection preserves and unlocks the exact parent draft');
     await click(tr('Pisahkan PDF per B/L','Split PDF by B/L'));
     state.rejectSplit=false;state.loseSplitAck=true;await consentToSplit();await click(confirmSplit);
     const recoverSplit=tr('Periksa hasil pemisahan','Check split result');
     await wait(()=>button(recoverSplit),'split acknowledgement recovery');
     verify(button(confirmSplit).disabled,'uncertain split cannot be resent');
     await click(buttons.close);
-    verify(button(buttons.save).disabled&&field('cargoDescription').matches(':disabled'),'uncertain split fences Save and parent edits');
+    verify(button(buttons.save).disabled&&field('shipperName').matches(':disabled'),'uncertain split fences Save and parent edits');
     await click(tr('Pisahkan PDF per B/L','Split PDF by B/L'));
     [...dialog().querySelectorAll('input[type=checkbox]')].find(input=>input.getAttribute('aria-label')===loss).click();await pause(35);
     await click(recoverSplit);
@@ -374,7 +405,7 @@ async function exercise(language) {
     const existing = await wait(() => dialog().querySelector('a[href="/shipments/existing-voyage?tab=summary"]'), 'known rejection links exact existing voyage');
     verify(visible(existing)&&existing.target==='_blank','known conflict offers new tab, retaining this draft');
     equal(post().length,1,'double-click posts once on known rejection');
-    await fill('cargoDescription','Final corrected B/L cargo');
+    verify(!field('cargoDescription'),'legacy PDF summary remains stored but has no editable input');
     state.behavior='ambiguous';let releaseSave;state.gate=new Promise(resolve=>{releaseSave=resolve;});
     await submitTwice();await wait(()=>post().length===2,'new deliberate attempt');await pause(100);
     equal(post().length,2,'in-flight duplicate activation blocked');
@@ -383,11 +414,12 @@ async function exercise(language) {
     equal(JSON.parse(sessionStorage.getItem('scmu_shipment_receipt_synthetic-manual-user')),{operationId:command.operationId,packing:[true,true,false,false]},'receipt marker stores fence only, not private draft contents');
     verify(command.operationId!==post()[0].body.operationId,'known rejection allows a new operation ID');
     equal(command.journey,{vesselName:'Fixture vessel',voyageNumber:'37/26',period:'2026-10',origin:'Explicit origin',destination:'Explicit destination',departureDate:'2026-10-14',arrivalDate:'2026-10-16'},'shared voyage payload');
-    equal(command.bills.map(({bill,blSourceSessionId,packingSourceSessionId})=>[bill.billNumber,bill.shipperName,bill.consigneeName,bill.register.cargoDescription,blSourceSessionId,packingSourceSessionId]),[['BL-a','Later B/L edit','Edited A recipient','Final corrected B/L cargo',idFor('a-bl'),idFor('xl-a')],['BL-b','Manual B',null,'Manual B cargo',null,null],['CHILD-ONE',null,null,null,idFor('1-child'),null],['CHILD-TWO',null,null,null,null,null]],'atomic payload sends only eligible originals, ordered with current edits');
+    equal(command.bills.map(({bill,blSourceSessionId,packingSourceSessionId})=>[bill.billNumber,bill.shipperName,bill.consigneeName,bill.register.cargoDescription,blSourceSessionId,packingSourceSessionId]),[['BL-a','Later B/L edit','Edited A recipient','PDF cargo a',idFor('a-bl'),idFor('xl-a')],['BL-b','Manual B',null,null,null,null],['CHILD-ONE',null,null,null,idFor('1-child'),null],['CHILD-TWO',null,null,null,null,null]],'atomic payload sends only eligible originals, ordered with current edits');
     verify(command.bills.every(({bill})=>!('portOfLoading' in bill)&&!('portOfDischarge' in bill)&&!('carrierName' in bill)&&!('vesselName' in bill)),'per-B/L writes omit all route and voyage data');
     equal(command.bills.map(row=>row.packingList?.sender??null),['Excel sender a','Independent B PL',null,null],'Excel and manual details stay independent; split children without details have no PL');
     equal(command.bills[0].packingList.groups[0].items,[{description:'Corrected A cargo',quantity:3,unit:'BOX'}],'usable incomplete Excel is attached with its own corrected data');
     equal(command.bills[1].packingList.groups[0].items[0].quantity,0.5,'manual decimal stays normalized');
+    equal(command.bills[1].bill.containers.map(c=>[c.number,c.seal,c.size]),[['MANUAL-B-IDENTITY','MANUAL-B-SEAL','20']],'typing unified manual identity explicitly creates operations, without a PDF or Excel promotion');
     await navigateExisting();releaseSave();await pause(80);await goList();await openManual();
     await wait(()=>button(buttons.recover),'uncertain write survives leaving actual route');
     verify(button(buttons.save).disabled&&field('sender').value==='Excel sender a','uncertain state preserves original draft and disables another save');
@@ -441,15 +473,17 @@ async function exercise(language) {
     equal(field('sender').value,'Existing manual shipper','PDF does not overwrite populated manual PL field');
     equal([...manual().querySelectorAll('[name="description"]')].map(n=>n.value),['Cargo detail cargo','Explicit cartons'],'two source containers populate separate editable rows');
     await fill('description','Reviewed cargo to save');
+    await fill('containerNumber','PDF-CORRECTED-CARGO');await fill('seal','PDF-CORRECTED-SEAL');await fill('containerType','20GP');await fill('size','20');
+    verify(manual().querySelectorAll('[name="containerNumber"]').length===2 && !manual().querySelector('[name^="blContainer"]'),'each PDF container has exactly one identity control with its goods');
 
     await click(buttons.add);dataFile(field('blFile'),'SYNTHETIC-summary.pdf',true);
     await wait(()=>field('billNumber').value==='BL-summary','summary B/L arrives');
     verify(field('description').value===''&&packingCount()==='2 B/L · 1 Packing List','container identity and summary alone do not become item details');
-    const operational = (key, index=0) => manual().querySelectorAll(`[data-unified-bl-containers] [name="${key}"]`)[index];
-    equal(['blContainerNumber','blContainerSeal','blContainerType','blContainerSize'].map(key=>operational(key)?.value),['PDF-CONTAINER-summary','PDF-SEAL-summary','40HC',''],'recognized container identity is visible in B/L even without a PL or known size');
-    await fill('blContainerSeal','Retained operational seal');
+    const operational = (key, index=0) => manual().querySelectorAll(`[data-unified-packing] [name="${key}"]`)[index];
+    equal(['containerNumber','seal','containerType','size'].map(key=>operational(key)?.value),['PDF-CONTAINER-summary','PDF-SEAL-summary','40HC',''],'recognized container identity is visible in B/L even without a PL or known size');
+    await fill('seal','Retained operational seal');
     await click(tr('Lepas file B/L','Detach B/L file'));await click(buttons.confirm);
-    equal(operational('blContainerSeal')?.value,'Retained operational seal','detaching only the PDF retains editable operational values');
+    equal(operational('seal')?.value,'Retained operational seal','detaching only the PDF retains editable operational values');
     await click(buttons.add);
     dataFile(field('packingFile'),'SYNTHETIC-keepx.xlsx',false);
     await wait(()=>field('description').value==='Excel cargo keepx','Excel fills editable PL directly');
@@ -480,12 +514,36 @@ async function exercise(language) {
         dataFile(field('blFile'),`SYNTHETIC-${code}.pdf`,true);
         await wait(()=>field('billNumber').value===`BL-${code}`,'PDF loaded after Excel');
       }
-      equal(['blContainerNumber','blContainerSeal','blContainerType','blContainerSize'].map(key=>operational(key)?.value),['SHARED-CNTR','PDF-SEAL','40 HC',''],'operational PDF fields ignore matching Excel number and conflicting seal');
+      const sourceDetails = [...manual().querySelectorAll('[data-unified-packing] summary')].find(node=>node.textContent===tr('Kontainer B/L / manual (terpisah dari Excel)','B/L / manual containers (separate from Excel)'));
+      sourceDetails.click();await wait(()=>manual().querySelector('[data-unified-pdf-packing]'),'operational identity correction lives in separate source branch');
+      const pdfFields=manual().querySelector('[data-unified-pdf-packing]');
+      equal(['containerNumber','seal','containerType','size'].map(key=>pdfFields.querySelector(`[name="${key}"]`)?.value),['SHARED-CNTR',pdfFirst?'Operator correction to PDF PL seal':'PDF-SEAL','40 HC',''],'operational PDF fields preserve explicit corrections and ignore independent Excel');
+      if (!pdfFirst) {
+        const seal=pdfFields.querySelector('[name="seal"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(seal,'PDF correction beside Excel');
+        seal.dispatchEvent(new Event('input',{bubbles:true}));await pause(35);
+        equal(field('seal').value,'EXCEL-SEAL','editing PDF identity beside Excel does not overwrite an equal-number Excel row');
+      }
+      sourceDetails.click();await pause(35);
     }
     await click(buttons.add);
     dataFile(field('packingFile'),'SYNTHETIC-excelonly.xlsx',false);
     await wait(()=>field('description').value==='Excel cargo excelonly','Excel only fills its own PL');
 
+    await click(buttons.add);await fill('billNumber','MANUAL-COLLISION');await fill('containerNumber','MANUAL-ONE');await fill('seal','MANUAL-SEAL');
+    await fill('description','Manual collision goods');
+    dataFile(field('blFile'),'SYNTHETIC-manualcollision.pdf',true);
+    await wait(()=>manual().querySelector('[data-bl-import-notice]'),'manual versus PDF collision guidance');
+    equal([...manual().querySelectorAll('[name="containerNumber"]')].map(n=>n.value),['MANUAL-ONE'],'manual versus PDF same number remains one editable operational row');
+    equal(field('description').value,'Manual collision goods','manual collision goods are never matched to independent PDF goods');
+    await click(buttons.add);await fill('billNumber','MANUAL-EXCEL');await fill('sender','Manual independent sender');
+    await fill('containerNumber','MANUAL-INDEPENDENT');await fill('recipient','Manual independent recipient');await fill('description','Manual independent cargo');await fill('quantity','7');await fill('unit','BOX');
+    dataFile(field('packingFile'),'SYNTHETIC-manualexcel.xlsx',false);
+    await wait(()=>manual().querySelector('[data-unified-packing-source]'),'manual cargo plus independent Excel');
+    const manualDetails=[...manual().querySelectorAll('[data-unified-packing] summary')].find(node=>node.textContent===tr('Kontainer B/L / manual (terpisah dari Excel)','B/L / manual containers (separate from Excel)'));
+    manualDetails.click();await wait(()=>manual().querySelector('[data-unified-pdf-packing]'),'manual fallback editor beside Excel');
+    const manualSeal=manual().querySelector('[data-unified-pdf-packing] [name="seal"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(manualSeal,'MANUAL-BESIDE-EXCEL');manualSeal.dispatchEvent(new Event('input',{bubbles:true}));await pause(35);
     state.behavior='success';await submitTwice();await wait(()=>!dialog()&&location.pathname.startsWith('/shipments/'),'PDF cargo shipment saves once');
     equal(post().length,5,'explicit Save sends one operation for all PDF B/Ls');
     const pdfBills = post().at(-1).body.bills;
@@ -494,16 +552,25 @@ async function exercise(language) {
     equal(pdfBills[2].packingSourceSessionId??null,null,'detached Excel must not be claimed');
     equal(pdfBills[2].blPackingDraft?.groups[0].items[0].description,'Cargo detail keepx','detaching Excel does not remove separate PDF cargo from Save');
     const identities = row => (row.bill.containers || []).map(({number,seal,containerType,size})=>[number,seal,containerType,size]);
-    equal(identities(pdfBills[0]),[['PDF-CONTAINER-cargo','PDF-SEAL-cargo','40HC',null],['PDF-SECOND-CONTAINER',null,null,'21']],'PDF preserves explicit size independently of exact type and unknowns');
+    equal(identities(pdfBills[0]),[['PDF-CORRECTED-CARGO','PDF-CORRECTED-SEAL','20GP','20'],['PDF-SECOND-CONTAINER',null,null,'21']],'one unified PDF edit updates number, seal, type and size while preserving the second source row');
+    equal(pdfBills[0].packingList.groups[0].containerNumber,'PDF-CORRECTED-CARGO','the same edit also updates the PDF-derived PL identity');
     equal(identities(pdfBills[1]),[['PDF-CONTAINER-summary','Retained operational seal','40HC',null]],'operational container correction survives Save without the PDF or a PL');
     const paired = pdfBills.slice(3,5);
     for (const [index,row] of paired.entries()) {
-      equal(identities(row),[['SHARED-CNTR','PDF-SEAL','40 HC',null]],'B/L payload preserves PDF identity independent of Excel order '+index);
+      equal(identities(row),[['SHARED-CNTR',index===0?'Operator correction to PDF PL seal':'PDF correction beside Excel','40 HC',null]],'one PDF identity edit updates operational payload without Excel matching '+index);
       equal(row.packingList.groups,[{recipient:'Excel recipient '+['pda','xla'][index],containerNumber:'SHARED-CNTR',seal:'EXCEL-SEAL',containerType:'20GP',items:[{description:'Reviewed Excel cargo',quantity:3,unit:'BOX'}]}],'Excel payload excludes PDF rows and their corrections '+index);
       const fallback = row.blPackingDraft.groups[0];
-      equal([fallback.containerNumber,fallback.seal,fallback.items[0]],['SHARED-CNTR',index===0?'Operator correction to PDF PL seal':'PDF-SEAL',{description:index===0?'Operator correction to PDF cargo':'PDF-only cargo',quantity:null,unit:null}],'distinct PDF draft and its corrections survive Save '+index);
+      equal([fallback.containerNumber,fallback.seal,fallback.items[0]],['SHARED-CNTR',index===0?'Operator correction to PDF PL seal':'PDF correction beside Excel',{description:index===0?'Operator correction to PDF cargo':'PDF-only cargo',quantity:null,unit:null}],'distinct PDF draft and its corrections survive Save '+index);
     }
     verify(!identities(pdfBills[5]).length && pdfBills[5].packingList.groups[0].containerNumber==='EXCEL-CNTR-excelonly','Excel-only identity is never promoted to operational B/L');
+    equal(identities(pdfBills[6]),[['MANUAL-ONE','MANUAL-SEAL',null,null]],'manual PDF collision saves exactly one operator identity');
+    equal(pdfBills[6].packingList.groups[0].items[0].description,'Manual collision goods','manual PDF collision never merges independent cargo');
+    equal(pdfBills[6].blSourceSessionId,idFor('manualcollision-bl'),'original PDF attached independently of retained operations');
+    const manualSaved=pdfBills[7];
+    equal(identities(manualSaved),[['MANUAL-INDEPENDENT','MANUAL-BESIDE-EXCEL',null,null]],'manual operational edit beside Excel reaches Save');
+    equal(manualSaved.blPackingDraft,{sender:'Manual independent sender',groups:[{recipient:'Manual independent recipient',containerNumber:'MANUAL-INDEPENDENT',seal:'MANUAL-BESIDE-EXCEL',containerType:null,items:[{description:'Manual independent cargo',quantity:7,unit:'BOX'}]}]},'manual cargo description, quantity and recipient retained as detached draft');
+    equal(manualSaved.packingList.groups.find(g=>g.containerNumber==='EXCEL-CNTR-manualexcel').items[0],{description:'Excel cargo manualexcel',quantity:3,unit:'BOX'},'Excel goods retain independent values');
+    verify(!JSON.stringify(manualSaved).includes('_containerKey')&&!JSON.stringify(manualSaved).includes('_sourceIdentity'),'manual payload strips editor binding metadata');
     await goList();
     await openManual();await fill('vesselName','KANTOR C preview vessel');await click(buttons.add);await fill('sender','Preview shipper');await fill('description','Preview cargo');
     await mobilePanel(buttons.preview);await readPaper(['KANTOR C preview vessel','Preview cargo'],[],false);
@@ -535,7 +602,16 @@ async function exercise(language) {
     await click(replay);
     await wait(()=>!dialog(),'verified exact replay closes the editor');
     verify(state.exactCommands[8]===state.exactCommands[6],'successful replay uses the same exact command');
-    verify(!state.forbidden.length&&writes().every(c=>[endpoint,endpoint+'/packing-source','/journeys/editable-voyage','/bl-imports/batch/file','/bl-imports/batch/'+idFor('split-bl')+'/split'].includes(c.url)),'zero publication, grouping, or other write endpoints');
+    await goList();await openManual();await click(buttons.add);
+    const cleanupBefore=state.calls.filter(c=>c.url===endpoint+'/staging/discard').length;
+    const releaseDiscard=setGate('SYNTHETIC-discard.pdf');
+    dataFile(field('blFile'),'SYNTHETIC-discard.pdf',true);
+    await wait(()=>writes().some(c=>c.fileName==='SYNTHETIC-discard.pdf'),'discard upload is in flight');
+    await click(buttons.close);await click(tr('Buang perubahan','Discard changes'));releaseDiscard();
+    await wait(()=>state.calls.filter(c=>c.url===endpoint+'/staging/discard').length>cleanupBefore,'late discarded upload is retired');
+    equal(state.calls.filter(c=>c.url===endpoint+'/staging/discard').at(-1).body.sessionIds,[idFor('discard-bl')],'cleanup names only the returned source from the discarded form');
+    await openManual();verify(!field('billNumber'),'discard leaves a fresh form and no upload queue');
+    verify(!state.forbidden.length&&writes().every(c=>[endpoint,endpoint+'/staging/discard',endpoint+'/packing-source','/journeys/editable-voyage','/journeys/manual-entry/pdf-source','/bl-imports/batch/'+idFor('split-bl')+'/split'].includes(c.url)),'zero publication, grouping, or other write endpoints');
     return {ok:true,checks,calls:state.calls};
   } catch (error) { return { ok: false, checks, calls: state.calls.map(({body,...call})=>call), error: error.stack }; }
 }
@@ -550,6 +626,7 @@ globalThis.manualTrace = ${process.argv.includes('--trace')};
 localStorage.clear(); sessionStorage.clear();
 localStorage.setItem('scmu_language', language);
 localStorage.setItem('scmu_user', JSON.stringify({id:'synthetic-manual-user',role:'ADMIN'}));
+sessionStorage.setItem('scmu_document_batch_synthetic-manual-user_new_shipments',JSON.stringify({version:2,drafts:[{id:'legacy-job',rows:[{id:'retained-legacy-draft',originalName:'SYNTHETIC-legacy.pdf',fields:{billNumber:'Retained correction'}}]}]}));
 history.replaceState(null, '', '/bl-register/new');
 createRoot(document.getElementById('root')).render(<React.StrictMode><App/></React.StrictMode>);
 (${exercise.toString()})(language).then(result => {

@@ -6,13 +6,14 @@ import { DetailModal } from '../../components/jpt/Workspace';
 import BLPageSplit from './BLPageSplit';
 import { editorPaper, emptyGroup, emptyItem } from './packingListEditorModel.mjs';
 import {
-  activeBillSource, activePacking, applyBillSource, billPaperDraft, billSourceConflicts, canAttachBillSource, changeActivePacking, detachBillSource, emptyManualBill, emptyManualPacking,
-  hasPackingDraft, hasPackingToSave, hasUnresolvedSource, manualBillFields, manualEntryEndpoint,
-  manualGroupFields, manualItemFields, manualJourneyFields, manualShipmentPayload, operationalBillContainers, packingFromBill,
+  activeBillSource, activePacking, applyBillSource, billPaperDraft, billSourceConflicts, canAttachBillSource, changeActivePacking, changeBillPacking, detachBillSource, emptyManualBill, emptyManualPacking,
+  hasPackingToSave, hasUnresolvedSource, manualBillFields, manualEntryEndpoint,
+  manualGroupFields, manualItemFields, manualJourneyFields, manualShipmentPayload, unifiedBillPacking, packingFromBill,
   manualShipmentUrl, manualShipmentTooLarge, maxManualBills, maxManualShipmentBytes,
-  isShipmentUuid, splitPdfSourceEndpoint, splitPending, stagedBillSource, verifiedManualReceipt,
+  isShipmentUuid, manualSourceUnavailable, recoverUnavailableSources, splitPdfSourceEndpoint, splitPending, stagedBillSource, verifiedManualReceipt,
 } from './manualShipmentModel.mjs';
 import { useManualShipmentText } from './manualShipmentText.mjs';
+import { createShipmentDraftStore } from './shipmentSourceLedger.mjs';
 
 // Own uncommitted forms and the exact sent command for the authenticated tab,
 // not for a route instance. Keep private draft contents in memory, not storage.
@@ -40,14 +41,8 @@ const markReceipt = (actor, request) => {
 export function useShipmentDraftStore(actor, createDraft) {
   if (!workspaces.has(actor)) {
     const marker = getReceiptMarker(actor);
-    let state = {draft:createDraft(), selected:null, status:marker ? {phase:'recover'} : initialStatus, command:marker};
-    const listeners = new Set();
-    const get = () => state;
-    const set = update => { const next = update(state); if (next !== state) { state = next; listeners.forEach(call => call()); } };
-    const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
-    workspaces.set(actor, {get, set, subscribe, remember:request => markReceipt(actor,request), clear:() => {
-      markReceipt(actor,null);set(() => ({draft:createDraft(), selected:null, status:initialStatus, command:null}));
-    }});
+    workspaces.set(actor, createShipmentDraftStore({createDraft,status:marker ? {phase:'recover'} : initialStatus,
+      command:marker,remember:request=>markReceipt(actor,request)}));
   }
   const store = workspaces.get(actor);
   return [useSyncExternalStore(store.subscribe, store.get, store.get), store];
@@ -91,7 +86,13 @@ export function useManualShipmentSave({ store, status, enabled, canSubmit, onSav
       if (rejection?.manualEntryRejected === true) {
         if (store.get().command === request) store.remember(null);
         const fallback = error.response.status === 413 ? manualShipmentTooLarge : 'Data belum dapat disimpan. Periksa kembali isian.';
-        transition(request, {phase:'edit', message:typeof rejection.message === 'string' && rejection.message ? rejection.message : fallback, existingUrl:manualShipmentUrl(rejection.existingJourneyId)}, null);
+        store.set(current => {
+          if (current.command !== request) return current;
+          const draft = recoverUnavailableSources(current.draft,request,rejection);
+          return {...current,draft,command:null,status:{phase:'edit',
+            message:draft !== current.draft ? manualSourceUnavailable : typeof rejection.message === 'string' && rejection.message ? rejection.message : fallback,
+            existingUrl:manualShipmentUrl(rejection.existingJourneyId)}};
+        });
       } else transition(request, {phase:'recover'});
       return;
     }
@@ -146,39 +147,24 @@ function EntryField({ name, spec, value, onChange, inputMode, t }) {
   </label>;
 }
 
-const containerSpecs = {
-  number:['blContainerNumber','Nomor kontainer B/L',50], seal:['blContainerSeal','Segel B/L',100],
-  containerType:['blContainerType','Tipe kontainer B/L',100], size:['blContainerSize','Ukuran kontainer B/L'],
-};
-function OperationalContainers({ containers, disabled, onChange, t }) {
-  if (!containers.length) return null;
-  return <fieldset className="shipment-manual" disabled={disabled} data-unified-bl-containers>
-    <h5>{t('Kontainer operasional B/L')}</h5>
-    {containers.map((container,index) => <div className="shipment-manual__grid" key={index}>
-      {Object.entries(containerSpecs).map(([key,[name,label,max]]) => {
-        const change = value => onChange(updateAt(containers,index,row => ({...row,[key]:value})));
-        return key === 'size' ? <label className="shipment-manual__field" key={key}><span>{t(label)}</span>
-          <select className="input-field" name={name} value={container[key]} onChange={event => change(event.target.value)}>
-            <option value="">{t('Belum diketahui')}</option>{['20','21','40'].map(size => <option key={size}>{size}</option>)}
-          </select>
-        </label> : <EntryField key={key} name={name} spec={[label,max]} value={container[key]} onChange={change} t={t}/>;
-      })}
-    </div>)}
-  </fieldset>;
-}
-
-function ManualPackingFields({ draft, onChange, t }) {
+function ManualPackingFields({ draft, onChange, operational = false, t }) {
   const field = (key, value, change) => <EntryField key={key} name={key} spec={packingLabels[key]} value={value} onChange={change} t={t} inputMode={key === 'quantity' ? 'decimal' : undefined}/>;
   const updateGroup = (index, update) => onChange({ ...draft, groups: updateAt(draft.groups, index, update) });
   const groupCount = draft.groups.length, itemCount = draft.groups.reduce((count, group) => count + group.items.length, 0);
   return <>
-    <p className="shipment-batch__muted">{t('Isi rincian langsung atau impor Excel. Biarkan kosong jika belum ada Packing List.')}</p>
+    <p className="shipment-batch__muted">{t(operational ? 'Koreksi identitas kontainer B/L di sini, lalu isi barang di bawahnya. Nomor yang diketik manual juga dicatat sebagai kontainer B/L.' : 'Rincian Excel berdiri sendiri. Perubahan di sini tidak mengubah kontainer B/L.')}</p>
     {field('sender', draft.sender, sender => onChange({ ...draft, sender }))}
     {draft.groups.map((group, groupIndex) => <div className="shipment-manual__box" key={groupIndex}>
       <div className="shipment-manual__header"><h5>{t('Kelompok penerima / kontainer')} {groupIndex + 1}</h5>
         {groupCount > 1 && <Button size="sm" variant="secondary" type="button" onClick={() => onChange({ ...draft, groups: draft.groups.filter((_, i) => i !== groupIndex) })}>{t('Hapus kelompok')}</Button>}
       </div>
-      <div className="shipment-manual__grid">{manualGroupFields.map(key => field(key, group[key], value => updateGroup(groupIndex, current => ({ ...current, [key]: value }))))}</div>
+      <div className="shipment-manual__grid">{manualGroupFields.map(key => field(key, group[key], value => updateGroup(groupIndex, current => ({ ...current, [key]: value }))))}
+        {operational && <label className="shipment-manual__field"><span>{t('Ukuran kontainer')}</span>
+          <select className="input-field" name="size" value={group.size || ''} onChange={event => updateGroup(groupIndex,current => ({...current,size:event.target.value}))}>
+            <option value="">{t('Belum diketahui')}</option>{['20','21','40'].map(size => <option key={size}>{size}</option>)}
+          </select>
+        </label>}
+      </div>
       {group.items.map((item, itemIndex) => <div className="shipment-manual__item" key={itemIndex}>
         <div className="shipment-manual__header"><h6>{t('Barang')} {itemIndex + 1}</h6>
           {group.items.length > 1 && <Button size="sm" variant="secondary" type="button" onClick={() => updateGroup(groupIndex, current => ({ ...current, items: current.items.filter((_, i) => i !== itemIndex) }))}>{t('Hapus barang')}</Button>}
@@ -227,6 +213,7 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
   }, []);
   const source = activeBillSource(row), hasPacking = hasPackingToSave(row);
   const packing = activePacking(row), pdfPacking = packingFromBill(row);
+  const billPacking = unifiedBillPacking(row);
   const [showPdfPacking, setShowPdfPacking] = useState(false);
   const storeSelection = store.get().selection;
   const current = () => {
@@ -288,6 +275,7 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
             source.requiresBillSplit ? 'PDF memuat beberapa nomor B/L. Pisahkan untuk melampirkannya; isian manual dapat disimpan tanpa PDF ini.' :
             billSourceConflicts(row) ? 'Nomor B/L pada PDF berbeda dari isian. Simpan tetap tersedia tanpa melampirkan PDF ini.' :
             'PDF ini tidak dapat digunakan sebagai sumber B/L. File tidak dilampirkan; isian manual tetap dapat disimpan.')}</p>
+          {row.blImportNotice && <p role="status" data-bl-import-notice>{t(row.blImportNotice)}</p>}
           {source.warnings.length > 0 && <details><summary>{t('Catatan pembacaan sumber')}</summary>{source.warnings.map((warning, index) => <p key={index}>{t(warning)}</p>)}</details>}
           <Button type="button" size="sm" variant="secondary" disabled={disabled || busy} onClick={() => {
             if (canAttachBillSource(row)) request('Lepas file B/L dari draf tanpa menghapus isian?', detachBill);
@@ -296,8 +284,8 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
         </>}
       </div>}
     </section>
-    <section className="shipment-manual__cargo" data-unified-packing aria-label={t('Rincian barang (Packing List)')}>
-      <h5>{t('Rincian barang (Packing List)')}</h5>
+    <section className="shipment-manual__cargo" data-unified-packing aria-label={t('Kontainer & rincian barang')}>
+      <h5>{t('Kontainer & rincian barang')}</h5>
       <ScopedFile name="packingFile" label={t('Impor Excel PL mitra')} accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={locked || busy || Boolean(row.packingSource)} onFile={file => chooseFile('packing', file)}/>
       {row.packingReading && readingNotice('packing','Membaca Excel Packing List…')}
       {row.packingError && <p role="alert">{t(row.packingError)}</p>}
@@ -311,17 +299,17 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
       </div>}
       {pdfPacking && !row.excelPacking && hasPacking && <p role="status" className="shipment-batch__muted">{t('Rincian dari PDF B/L masuk sebagai draf. Koreksi dan lengkapi kolom yang masih kosong.')}</p>}
       <fieldset className="shipment-manual" disabled={locked}>
-        <ManualPackingFields draft={packing ?? emptyManualPacking()} onChange={changePacking} t={t}/>
+        <ManualPackingFields draft={packing ?? emptyManualPacking()} onChange={changePacking} operational={!row.excelPacking} t={t}/>
         {hasPacking && <Button variant="secondary" type="button" size="sm" disabled={busy} onClick={() =>
           request('Kosongkan rincian barang dan lepas sumber Excel jika ada?', () => update(bill => bill.excelPacking
             ? {...bill,excelPacking:null,packingSource:null}
             : {...bill,packing:null,billPacking:null}))}>{t('Kosongkan rincian barang')}</Button>}
       </fieldset>
-      {row.excelPacking && hasPackingDraft({packing:pdfPacking}) && <details open={showPdfPacking} onToggle={event => setShowPdfPacking(event.currentTarget.open)}>
-        <summary>{t('Rincian terpisah dari PDF B/L')}</summary>
-        <p>{t('Rincian PDF ini tidak digabungkan ke Packing List Excel.')}</p>
+      {row.excelPacking && <details open={showPdfPacking} onToggle={event => setShowPdfPacking(event.currentTarget.open)}>
+        <summary>{t('Kontainer B/L / manual (terpisah dari Excel)')}</summary>
+        <p>{t('Kontainer dan rincian B/L / manual tidak digabungkan atau dicocokkan dengan Excel.')}</p>
         {showPdfPacking && <fieldset className="shipment-manual" data-unified-pdf-packing disabled={locked}>
-          <ManualPackingFields draft={pdfPacking} onChange={draft => setRow(bill => ({...bill,billPacking:{...bill.billPacking,draft}}))} t={t}/>
+          <ManualPackingFields draft={billPacking} onChange={draft => setRow(bill => changeBillPacking(bill,draft))} operational t={t}/>
         </fieldset>}
       </details>}
     </section>
@@ -342,7 +330,7 @@ function markSplit(store, key, id, selection, locked = true) {
   });
 }
 
-function replaceSplit(store, key, id, selection, documents) {
+export function replaceSplit(store, key, id, selection, documents) {
   const tasks = [];
   store.set(current => {
     const {draft} = current, at = draft.bills.findIndex(bill => bill.key === key), row = draft.bills[at];
@@ -357,6 +345,9 @@ function replaceSplit(store, key, id, selection, documents) {
       tasks.push(bill);
       return bill;
     });
+    // Record the entire family before replacing its parent row. Later removal,
+    // detachment or route remount cannot erase cleanup ownership.
+    store.trackSources([row.blSource,...children.map(child=>child.blSource)]);
     return {...current, selected:children[0].key, selection:{}, draft:{...draft, bills:[...draft.bills.slice(0,at), ...children, ...draft.bills.slice(at+1)]}};
   });
   // Sequential: the backend PDF reader handles one local read at a time. No
@@ -424,10 +415,8 @@ export default function ManualShipmentEntry({ draft, selected, onChange, onSelec
           <p className="shipment-batch__muted">{t('Isi kolom ini langsung atau gunakan hasil baca PDF. Nomor B/L boleh dilengkapi kemudian.')}</p>
           <SourceFiles row={row} setRow={setRow} changePacking={setPacking} store={store} onPreview={onPreview} disabled={disabled || save.locked} busy={sourceBusy} t={t}
             chooseFile={(kind,file) => onFile(kind,file,row,selection)}>
-            <fieldset className="shipment-manual__grid" data-unified-bill-fields disabled={splitLocked}>{Object.entries(manualBillFields).map(([key, spec]) => <EntryField key={key} name={key} spec={spec} value={row.fields[key]} t={t}
+            <fieldset className="shipment-manual__grid" data-unified-bill-fields disabled={splitLocked}>{Object.entries(manualBillFields).filter(([key]) => key !== 'cargoDescription').map(([key, spec]) => <EntryField key={key} name={key} spec={spec} value={row.fields[key]} t={t}
               onChange={value => setRow(bill => ({...bill, fields:{...bill.fields,[key]:value}}))}/>)}</fieldset>
-            <OperationalContainers containers={operationalBillContainers(row)} disabled={splitLocked} t={t}
-              onChange={blContainers => setRow(bill => ({...bill,blContainers}))}/>
           </SourceFiles>
           <Button variant="secondary" type="button" size="sm" disabled={sourceBusy || splitLocked} onClick={removeBill}>{t('Hapus B/L dari draf')}</Button>
         </div>}

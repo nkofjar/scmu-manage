@@ -39,7 +39,7 @@ async function split(db,user,id,body){
    const filename=randomUUID()+'.pdf',childId=randomUUID(),destination=files.filePath(filename);
    const handle=await fs.open(destination,'wx');owned.push(filename);try{await handle.writeFile(childBytes);}finally{await handle.close();}
    const originalName=source.originalName.replace(/\.pdf$/i,'').slice(0,210)+` - pages ${start}-${end}.pdf`;
-   staged.push({id:childId,filename,originalName,mimeType:'application/pdf',size:childBytes.length,hash:digest(childBytes),createdById:user.id,expiresAt:source.expiresAt,extracted:{batch:true,parser:'MANUAL_ONLY',documentType:'UNKNOWN',fields:{},referenceBillNumbers:[],pages:[],pageCount:end-start+1,warnings:['Halaman dipilih admin. Periksa file dan isi setiap B/L secara manual sebelum menyimpan.'],splitSource:{sessionId:source.id,filename:source.filename,originalName:source.originalName,hash:source.hash,startPage:start,endPage:end,pageCount:pdf.numPages}}});
+   staged.push({id:childId,filename,originalName,mimeType:'application/pdf',size:childBytes.length,hash:digest(childBytes),createdById:user.id,expiresAt:source.expiresAt,extracted:{batch:true,...(source.extracted.manualEditor===true?{manualEditor:true}:{}),parser:'MANUAL_ONLY',documentType:'UNKNOWN',fields:{},referenceBillNumbers:[],pages:[],pageCount:end-start+1,warnings:['Halaman dipilih admin. Periksa file dan isi setiap B/L secara manual sebelum menyimpan.'],splitSource:{sessionId:source.id,filename:source.filename,originalName:source.originalName,hash:source.hash,startPage:start,endPage:end,pageCount:pdf.numPages}}});
   }
   const manifest={key,pageCount:pdf.numPages,children:staged.map(({id})=>({id}))};
   await transaction(async tx=>{

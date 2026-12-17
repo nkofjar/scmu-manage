@@ -41,6 +41,9 @@ const mapBill = (draft,key,edit) => ({...draft,bills:draft.bills.map(row => row.
 function UnifiedShipment({actor, autoOpen, onManualSaved, onSaved, buttonLabel}) {
   const {t}=useBL(), text=useManualShipmentText(), formId=useId();
   const [open,setOpen]=useState(Boolean(autoOpen)), [closePrompt,setClosePrompt]=useState(false);
+  // Source ownership lives in the actor-scoped store, including detached rows.
+  const [cleanupNotice,setCleanupNotice]=useState(false);
+
   const control=useRef({open,closePrompt});control.current={open,closePrompt};
   const [state,store]=useShipmentDraftStore(actor, emptyManualShipment);
   const {draft,selected,status}=state;
@@ -69,6 +72,7 @@ function UnifiedShipment({actor, autoOpen, onManualSaved, onSaved, buttonLabel})
     if(!canEdit() || key!==null&&!byKey(store.get().draft,key))return;
     store.set(old=>old.selected===key ? old : {...old,selected:key,selection:{}});
   };
+  const cleanupPost=(url,body)=>api.post(url,body);
   const pick=async(kind,file,row,selection)=>{
     const current=store.get(), key=row.key;
     if(!canEdit()||current.selected!==key||current.selection!==selection||byKey(current.draft,key)!==row||hasUnresolvedSource(row))return;
@@ -76,38 +80,40 @@ function UnifiedShipment({actor, autoOpen, onManualSaved, onSaved, buttonLabel})
     if(bl ? row.blSource : row.packingSource)return;
     const valid=bl ? /\.pdf$/i.test(file.name) : /\.xlsx$/i.test(file.name);
     if(!valid||!file.size||file.size>5*1024*1024){edit(d=>mapBill(d,key,bill=>({...bill,[errorKey]:text(bl?'Gunakan PDF B/L hingga 5 MB.':'Gunakan file Excel .xlsx hingga 5 MB.')})));return;}
-    const token=crypto.randomUUID();
+    const token=crypto.randomUUID(), owner=store.beginSource(key,reading,token);
     if(!edit(d=>mapBill(d,key,bill=>({...bill,[reading]:token,[errorKey]:null}))))return;
     // The request starts synchronously under the active selector. A later read can
     // complete while another B/L is selected, but can only land on this key/token.
     const settle=(apply)=>store.set(old=>{
-      if(old.status.phase!=='edit'||byKey(old.draft,key)?.[reading]!==token)return old;
+      if(old.generation!==owner.generation||old.status.phase!=='edit'||byKey(old.draft,key)?.[reading]!==token)return old;
       return {...old,draft:mapBill(old.draft,key,bill=>({...apply(bill,old.draft),[reading]:null}))};
     });
     const body=new FormData();body.append('file',file);
     try {
-      const {data}=await api.post(bl?'/bl-imports/batch/file':packingSourceEndpoint,body,{timeout:110000});
+      const {data}=await api.post(bl?'/journeys/manual-entry/pdf-source':packingSourceEndpoint,body,{timeout:110000});
       const source=bl ? stagedBillSource(data) : stagedPackingSource(data);
       if(!source || (bl ? source.originalName : source.name)!==file.name || (!bl && await localFingerprint(file)!==source.sourceHash))throw Error(text('Hasil pembacaan sumber tidak dapat diverifikasi.'));
-      settle((bill,draft)=>{
+      await store.resolveSource(owner,source,(bill,draft)=>{
         const id=bl?source.id:source.sessionId;
         if(draft.bills.some(other=>other.key!==key&&(bl?other.blSource?.id:other.packingSource?.sessionId)===id))return {...bill,[errorKey]:'Sumber ini sudah digunakan pada B/L lain.'};
         if (!bl && !hasPackingDraft({packing:source.draft})) return {...bill,[errorKey]:'Tidak ada rincian yang dapat diisi dari Excel ini. File tidak dilampirkan; isian manual tetap dapat disimpan.'};
         return {...(bl ? applyBillSource(bill,source) : applyPackingSource(bill,{...source,file})),[errorKey]:null};
-      });
+      },cleanupPost);
     } catch (error) {
       settle(bill=>({...bill,[errorKey]:error.response?.data?.message||error.message||text('Sumber tidak dapat dibaca.')}));
     }
   };
   const discardDraft=()=>{
     if(!control.current.closePrompt||store.get().status.phase!=='edit'||store.get().draft.bills.some(splitPending))return;
-    store.clear();finish();
+    const cleanup=store.discardSources(cleanupPost);finish();
+    void cleanup.then(confirmed=>{if(!confirmed)setCleanupNotice(true);});
   };
   const dismiss=()=>{control.current.closePrompt=false;setClosePrompt(false);};
   const receipt=status.phase==='saved'?status.receipt:null;
   const complete=()=>{if(!receipt||store.get().status!==status)return;finish();store.clear();onManualSaved(receipt);};
   return <>
     <Button disabled={open} onClick={begin}>{text(buttonLabel||'Tambah pengiriman')}</Button>
+    {cleanupNotice&&<p role="status" className="text-sm text-zinc-500">{text('Form dibatalkan. Pembersihan file sementara belum terkonfirmasi; sistem akan membersihkannya setelah kedaluwarsa.')}</p>}
     {receipt&&!open&&<p role="status">{text('Pengiriman berhasil disimpan.')} <Link className="underline" to={manualShipmentUrl(receipt.journeyId)} onClick={()=>store.clear()}>{text('Lihat pengiriman')}</Link></p>}
     {open&&<DetailModal actionsEnd title="Tambah pengiriman" onClose={close} actions={<>
       <ManualShipmentSummary draft={draft}/>
@@ -119,7 +125,7 @@ function UnifiedShipment({actor, autoOpen, onManualSaved, onSaved, buttonLabel})
       <ShipmentBatchWorkspace paper={<ManualShipmentPaper draft={draft} selected={selected}/>} source={activeBillSource(selectedRow)} owner={state.selection}>
         {show=><>
           <ManualShipmentEntry draft={draft} selected={selected} onChange={edit} onSelect={select} formId={formId} disabled={closePrompt||Boolean(receipt)} save={save} store={store} onFile={pick} onPreview={show}/>
-          <BatchTask resumeOnly blOnly createJourneys onSaved={onSaved} handoffDisabled={save.locked||closePrompt}/>
+
         </>}
       </ShipmentBatchWorkspace>
       {closePrompt&&<DetailModal title="Perubahan belum disimpan" onClose={dismiss} actions={<>
