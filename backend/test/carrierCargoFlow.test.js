@@ -1,6 +1,11 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const register=require('../src/services/blRegister'),packing=require('../src/services/voyagePacking');
 const {attachPartner}=require('./helpers/voyagePartnerDocumentFixture');
+// Current final output requires explicit package facts. Keep the raw carrier
+// fixture incomplete so it still proves that source weights are never allocated.
+function finalInput(data) {
+ return {selection:data.selection,config:{number:data.number,records:data.records.map(r=>({billId:r.billId,recipient:r.recipient||'Fixture recipient'})),rows:data.records.flatMap(r=>r.rows.map(row=>({key:row.key,description:row.description||'Fixture print cargo',quantity:3,unit:'BOX'})))}};
+}
 test('confirmed single import and explicit reread retain omitted parser cargo while reviewed values win',async()=>{
  for(const reread of [false,true])for(const reviewed of [false,true]){
   const f=fixture(),imports=require('../src/services/blImports');
@@ -34,7 +39,8 @@ test('packing preserves group evidence once per BL and raw row weight without di
  const {data}=await packing.read(f.tx,body);
  assert.deepEqual(data.records[0].cargoGroups,[group()]);assert.deepEqual(data.groups[0].cargoGroups,[group()]);
  const [a,b]=data.records[0].rows;assert.equal(a.containerType,'20FG');assert.equal(a.sourceWeight,'27.9');assert.equal(a.sourceWeightUnit,null);assert.equal(a.sourceWeightBasis,'PRINTED');assert.equal(a.quantity,null);assert.equal(b.quantity,null);assert(!Object.hasOwn(b,'sourceWeight'));
- const snapshot=await packing.save(f.tx,f.user,{...body,confirmed:true,fingerprint:data.fingerprint},{filename:'synthetic.xlsx'},data);
+ const final=finalInput(data),ready=(await packing.read(f.tx,final,{allowDraft:true})).data;
+ const snapshot=await packing.save(f.tx,f.user,{...final,confirmed:true,fingerprint:ready.fingerprint},{filename:'synthetic.xlsx'},ready);
  assert.deepEqual(snapshot.records[0].cargoGroups,[group()]);const file=f.state.bills[0].files.find(f=>f.filename==='synthetic.xlsx');assert.deepEqual((await packing.savedSnapshot(f.tx,created.id,file.id)).records[0].rows[0].sourceWeight,'27.9');
 });
 test('Tanto BL seal conflicts stay actionable separately from independent partner precedence and weights',async()=>{
@@ -59,7 +65,8 @@ test('publication signature covers cargo groups and raw per-container weights ev
   bill.journeyId='journey';const journey={id:'journey',number:'TEST',vesselName:bill.vesselName,voyageNumber:bill.voyageNumber,bills:[bill],data:{}};
   f.tx.shippingJourney={findUnique:async()=>journey,update:async({data})=>Object.assign(journey,data)};
   const body={selection:[{id:created.id,version:created.version}]},data=(await packing.read(f.tx,body)).data;
-  await packing.save(f.tx,f.user,{...body,confirmed:true,fingerprint:data.fingerprint},{filename:'signature.xlsx'},data);assert.equal(packing.outputStatus(journey).outputStatus,'SAVED');
+  const final=finalInput(data),ready=(await packing.read(f.tx,final,{allowDraft:true})).data;
+  await packing.save(f.tx,f.user,{...final,confirmed:true,fingerprint:ready.fingerprint},{filename:'signature.xlsx'},ready);assert.equal(packing.outputStatus(journey).outputStatus,'SAVED');
   change(bill);assert.equal(packing.outputStatus(journey).outputStatus,'CHANGED');
  }
 });
@@ -118,7 +125,8 @@ test('accepted mapping supplies packing descriptions never group row weights and
   const created=await register.create(f.tx,f.user,{...f.body,cargoMappingAccepted:true}),body={selection:[{id:created.id,version:created.version}]},data=(await packing.read(f.tx,body)).data;
   assert.deepEqual(data.records[0].cargoMappingAcceptance,created.cargoMappingAcceptance);assert.deepEqual(data.groups[0].cargoMappingAcceptance,created.cargoMappingAcceptance);
   for(const row of data.records[0].rows){assert.equal(row.description,'AMDK');assert.equal(row.cargoMappingGroupId,'cargo-1');assert.equal(row.sourceType,'BL_MANUAL');assert(!Object.hasOwn(row,'sourceWeight'));assert.equal(row.quantity,null);}
-  const snapshot=await packing.save(f.tx,f.user,{...body,confirmed:true,fingerprint:data.fingerprint},{filename:'accepted.xlsx'},data),file=f.state.bills[0].files.find(f=>f.filename==='accepted.xlsx');
+  const final=finalInput(data),ready=(await packing.read(f.tx,final,{allowDraft:true})).data;
+  const snapshot=await packing.save(f.tx,f.user,{...final,confirmed:true,fingerprint:ready.fingerprint},{filename:'accepted.xlsx'},ready),file=f.state.bills[0].files.find(f=>f.filename==='accepted.xlsx');
   assert.deepEqual(snapshot.records[0].cargoMappingAcceptance,created.cargoMappingAcceptance);assert.deepEqual((await packing.savedSnapshot(f.tx,created.id,file.id)).groups[0].cargoMappingAcceptance,created.cargoMappingAcceptance);
  }
  const f=fixture(),created=await register.create(f.tx,f.user,{...f.body,cargoMappingAccepted:true}),bill=f.state.bills[0];
@@ -137,7 +145,8 @@ test('merged matching BLs retain separate accepted audits and full group weights
  const selection=f.state.bills.map(b=>({id:b.id,version:b.version})),{data}=await packing.read(f.tx,{selection,config:{number:'MERGED'}});
  assert.equal(data.groups.length,1);assert.equal(data.groups[0].rows.length,4);assert(!Object.hasOwn(data.groups[0],'cargoMappingAcceptance'));assert(!Object.hasOwn(data.groups[0],'cargoGroups'));
  assert.deepEqual(data.records.map(r=>r.cargoMappingAcceptance.acceptedById),['admin1','admin2']);assert(data.groups[0].rows.every(r=>r.description==='AMDK'&&!Object.hasOwn(r,'sourceWeight')));
- const saved=await packing.save(f.tx,f.user,{selection,confirmed:true,fingerprint:data.fingerprint},{filename:'merged-accepted.xlsx'},data);
+ const final=finalInput(data),ready=(await packing.read(f.tx,final,{allowDraft:true})).data;
+ const saved=await packing.save(f.tx,f.user,{...final,confirmed:true,fingerprint:ready.fingerprint},{filename:'merged-accepted.xlsx'},ready);
  for(const bill of f.state.bills){const file=bill.files[0];assert.deepEqual(await packing.savedSnapshot(f.tx,bill.id,file.id),saved);}
  const book=new(require('exceljs').Workbook)();await book.xlsx.load(await(await packing.workbook(saved)).xlsx.writeBuffer());
  const cargo=book.getWorksheet('Kelompok muatan B-L');assert.equal(cargo.rowCount,3);assert.deepEqual([2,3].map(n=>cargo.getRow(n).getCell(11).value),['admin1','admin2']);assert.deepEqual([2,3].map(n=>cargo.getRow(n).getCell(6).value),['61250.0000','61250.0000']);
@@ -167,8 +176,9 @@ test('publication signature and preview save detect acceptance provenance change
   const f=fixture(),created=await register.create(f.tx,f.user,{...f.body,cargoMappingAccepted:true}),bill=f.state.bills[0];bill.journeyId='journey';
   const journey={id:'journey',number:'TEST',vesselName:bill.vesselName,voyageNumber:bill.voyageNumber,bills:[bill],data:{}};f.tx.shippingJourney={findUnique:async()=>journey,update:async({data})=>Object.assign(journey,data)};
   const body={selection:[{id:created.id,version:created.version}]},data=(await packing.read(f.tx,body)).data;
-  await packing.save(f.tx,f.user,{...body,confirmed:true,fingerprint:data.fingerprint},{filename:'accepted-signature.xlsx'},data);assert.equal(packing.outputStatus(journey).outputStatus,'SAVED');
-  const previewBody={selection:[{id:bill.id,version:bill.version}]},preview=(await packing.read(f.tx,previewBody)).data;change(bill);assert.equal(packing.outputStatus(journey).outputStatus,'CHANGED');
+  const final=finalInput(data),ready=(await packing.read(f.tx,final,{allowDraft:true})).data;
+  await packing.save(f.tx,f.user,{...final,confirmed:true,fingerprint:ready.fingerprint},{filename:'accepted-signature.xlsx'},ready);assert.equal(packing.outputStatus(journey).outputStatus,'SAVED');
+  const previewBody={...final,selection:[{id:bill.id,version:bill.version}]},preview=(await packing.read(f.tx,previewBody,{allowDraft:true})).data;change(bill);assert.equal(packing.outputStatus(journey).outputStatus,'CHANGED');
   const files=bill.files.length;await assert.rejects(packing.save(f.tx,f.user,{...previewBody,confirmed:true,fingerprint:preview.fingerprint},{filename:'no-write.xlsx'},preview),e=>e.status===409);assert.equal(bill.files.length,files);
  }
 });

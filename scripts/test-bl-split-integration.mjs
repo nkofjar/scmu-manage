@@ -70,6 +70,16 @@ try{
  await mount(['cancel-source']);await openSplit('cancel-source');await act(async()=>mounted.root.findAllByType(DetailModal).filter(n=>n.props.title==='Pisahkan PDF per B/L')[0].props.onClose());
  assert(!action('review',rows()[0]).disabled(rows()[0]),'Cancelling without a split attempt must allow original manual review again');assert(!action('remove',rows()[0]).disabled(rows()[0]));assert(!rows()[0].reviewed);
  console.log('PASS pre-attempt cancellation restores source review/removal without restoring prior consent');
+ await mount(['corrected-source']);await rowClick('review','corrected-source');await edit('Nomor B/L','CORRECTED PARENT');
+ await act(async()=>pause(320));const correctedCheck=mounted.root.findAllByType('input').find(n=>n.props.type==='checkbox');await act(async()=>correctedCheck.props.onChange({target:{checked:true}}));await click('Tandai sudah diperiksa');
+ await openSplit('corrected-source');await ranges();assert(button('Konfirmasi pemisahan').props.disabled,'Parked-batch corrections require separate discard consent');
+ assert.equal(rows()[0].fields.billNumber,'CORRECTED PARENT');
+ const discardCheck=mounted.root.findAllByType('input').find(n=>n.props['aria-label']?.startsWith('Saya setuju membuang isian draf'));
+ await act(async()=>discardCheck.props.onChange({target:{checked:true}}));
+ splitResponse=()=>{throw Object.assign(Error('protected PDF'),{response:{status:422,data:{splitRejected:true,message:'Protected PDF'}}});};
+ await click('Konfirmasi pemisahan');assert(!rows()[0].splitLocked,'Marked rejection releases the non-direct parent lock');
+ await act(async()=>mounted.root.findAllByType(DetailModal).filter(n=>n.props.title==='Pisahkan PDF per B/L')[0].props.onClose());
+ assert(!action('review',rows()[0]).disabled(rows()[0]));assert.equal(rows()[0].fields.billNumber,'CORRECTED PARENT','Rejection preserves the user correction');
  const {default:Split}=await server.ssrLoadModule('/src/pages/BL/BLPageSplit.jsx');
  await mount(['scope-source']);await openSplit('scope-source');
  const staleDelivery=mounted.root.findByType(Split).props.onSplit;

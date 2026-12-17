@@ -39,6 +39,9 @@ async function remove(tx, user, id, fileId, body) {
     fail(bill.document?.filename !== selected.filename && aliases.every(file => ['PACKING_LIST', 'SUPPORTING'].includes(file.category)), 'Sumber PL berbagi lampiran B/L, keuangan atau keluaran tersimpan. Lampiran dilindungi dan tidak dapat dihapus bersama.', 409);
   }
   const removedIds = new Set([fileId, ...aliases.map(f => f.id), ...linkedPackings.map(a => a.packingList.document.id)]);
+  const editorSources = [bill.registerData?.packingEditor?.source?.fileId,
+    ...(bill.history || []).filter(row => row.action === 'PACKING_EDITOR_SAVED').map(row => row.snapshot?.packingEditor?.source?.fileId)];
+  fail(!editorSources.some(id => removedIds.has(id)), 'Lampiran digunakan oleh Packing List tersimpan atau riwayatnya dan tidak dapat dihapus.', 409);
   if (bill.journeyId) {
     const parent = await tx.shippingJourney.findUnique({ where: { id: bill.journeyId } });
     fail(parent, 'Pengiriman induk tidak tersedia. Muat ulang sebelum menghapus sumber.', 409);

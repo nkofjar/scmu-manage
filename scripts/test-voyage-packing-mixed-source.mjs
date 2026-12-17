@@ -97,6 +97,21 @@ try{
   await mount(fixture(false));await edit();assert(!field('Pengirim cetak BL-a').props.disabled);await set('Uraian cetak C-a','Legacy edit');assert.equal(field('Uraian cetak C-a').props.value,'Legacy edit');
   const all=fixture();all[1].sourceDocument={fileId:'partner-b'};all[1].rows[0].sourceType='PARTNER_PL';await mount(all);assert(!button('Ubah rincian'),'All independently sourced records must not expose the editor');
  });
+ await run('stale readback uses the new saved editor details, not superseded overrides',async()=>{
+  const asEditor=values=>{values[0].sourceDocument={source:{mode:'MANUAL'}};values[0].rows[0].sourceType='PACKING_EDITOR';return values;};
+  await mount(asEditor(fixture(false)));await edit();
+  await set('Uraian cetak C-b','Keep fallback draft');
+  const success=api.post;
+  api.post=async()=>{throw Object.assign(Error('Stale version'),{response:{status:409}});};
+  await act(async()=>button('Pratinjau rekap').props.onClick());
+  records=asEditor(fixture(false));records[0].sender='Corrected editor sender';records[0].rows[0].description='Corrected editor item';api.post=success;
+  await act(async()=>button('Muat ulang dan tinjau').props.onClick());
+  assert.equal(stage(),'PREVIEW');assert(text(mounted.root).includes('Corrected editor sender'));
+  const config=requests.at(-1).config;
+  assert(!Object.hasOwn(config.records.find(r=>r.billId==='a'),'sender'));
+  assert(!Object.hasOwn(config.rows.find(r=>r.key==='a:row'),'description'));
+  assert.equal(config.rows.find(r=>r.key==='b:row').description,'Keep fallback draft');
+ });
  assert.deepEqual(await readFile(sourceURL),before,'Source changed during the run; rerun on stable source');
  if(failures)process.exitCode=1;
 }finally{

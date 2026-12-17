@@ -12,7 +12,7 @@ const {createServer}=await import(pathToFileURL(path.join(path.dirname(require.r
 const scratchRoot=path.join(homedir(),'AppData/Local/hermes/cache/scratch');
 for(const key of ['TMPDIR','TEMP','TMP'])process.env[key]=scratchRoot;
 const scratch=await mkdtemp(path.join(scratchRoot,'journey-route-scope-'));
-const sources=['frontend/src/pages/Shipments/JourneyDetail.jsx','frontend/src/pages/Shipments/PartnerPackingUpload.jsx','frontend/src/components/jpt/Workspace.jsx','scripts/test-journey-detail-route-scope.mjs'];
+const sources=['frontend/src/pages/Shipments/JourneyDetail.jsx','frontend/src/pages/Shipments/JourneyPackingEditor.jsx','frontend/src/pages/Shipments/PartnerPackingUpload.jsx','frontend/src/components/jpt/Workspace.jsx','scripts/test-journey-detail-route-scope.mjs'];
 const hashes=async()=>Object.fromEntries(await Promise.all(sources.map(async name=>[name,createHash('sha256').update(await readFile(new URL('../'+name,import.meta.url))).digest('hex')])));
 const before=await hashes();
 process.chdir(fileURLToPath(new URL('../frontend',import.meta.url)));
@@ -37,12 +37,14 @@ const event=()=>({target:{files:[new File(['synthetic'],'partner.xlsx')],value:'
 let LanguageProvider,Page,Upload;
 function Navigation(){navigate=useNavigate();return null;}
 const tree=()=>React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,{initialEntries:['/shipments/A?tab=bills']},React.createElement(Navigation),React.createElement(Routes,null,React.createElement(Route,{path:'/shipments/:id',element:React.createElement(Page)}))));
-const mount=async()=>{if(mounted)await run(()=>mounted.unmount());calls=[];get=async url=>{assert.equal(url,'/journeys/A');return {data:journey('A')};};await run(()=>{mounted=create(tree());});assert.equal(uploads().length,1,'A mounts its actual partner upload');};
+const mount=async()=>{if(mounted)await run(()=>mounted.unmount());calls=[];get=async url=>{assert.equal(url,'/journeys/A');return {data:journey('A')};};await run(()=>{mounted=create(tree());});assert.equal(uploads().length,0,'A does not mount an upload in its list');};
 try{
  ({LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx'));
  ({default:Page}=await server.ssrLoadModule('/src/pages/Shipments/JourneyDetail.jsx'));
  ({default:Upload}=await server.ssrLoadModule('/src/pages/Shipments/PartnerPackingUpload.jsx'));
  await mount();
+ get=async url=>{assert.equal(url,'/bl-register/bill-A');return {data:journey('A').bills[0]};};
+ await run(()=>button('Buat Packing List').props.onClick());
  const oldUpload=uploads()[0].props.onChange,oldReload=mounted.root.findByType(Upload).props.onChanged;
  await run(()=>button('Buat Packing List kapal').props.onClick());assert.equal(child('packing-dialog').length,1);
  const waiting=deferred();get=url=>{assert.equal(url,'/journeys/B');return waiting.promise;};
@@ -57,10 +59,12 @@ try{
  console.log('PASS deferred A -> B discards upload/modal, blocks retained callbacks and rejects wrong-owner initial read');
  get=async url=>({data:journey(url.split('/').at(-1))});
  await run(()=>navigate('/shipments/C?tab=bills'));await run(()=>navigate('/shipments/B?tab=bills'));
- assert.equal(uploads().length,1);assert.equal(mounted.root.findByType(Upload).props.bill.id,'bill-B');
+ assert.equal(uploads().length,0);assert(button('Buat Packing List'),'B list exposes only its editor action');
  assert.equal(child('packing-dialog').length,0,'A modal cannot reappear after B settles');
  assert(text(mounted.toJSON()).includes('SHIP-B'));
  console.log('PASS correctly owned B read settles B controls without reviving A modal');
+ get=async url=>{assert.equal(url,'/bl-register/bill-B');return {data:journey('B').bills[0]};};
+ await run(()=>button('Buat Packing List').props.onClick());
  const reloadB=mounted.root.findByType(Upload).props.onChanged;
  get=async()=>({data:journey('foreign')});
  await assert.rejects(async()=>run(()=>reloadB()),/pengiriman|journey|scope/i,'Wrong-owner reload must reject so child cannot unlock writes');
@@ -69,11 +73,29 @@ try{
  await act(async()=>{pending=reloadB();});
  get=async()=>({data:journey('C')});await run(()=>navigate('/shipments/C?tab=bills'));
  await run(async()=>{late.resolve({data:journey('B')});await pending;});
- assert.equal(mounted.root.findByType(Upload).props.bill.id,'bill-C','Old in-flight reload cannot replace successor data');
+ assert.equal(uploads().length,0,'Old in-flight reload cannot replace C list with an editor');
+ get=async url=>{assert.equal(url,'/bl-register/bill-C');return {data:journey('C').bills[0]};};
+ await run(()=>button('Buat Packing List').props.onClick());
+ assert.equal(mounted.root.findByType(Upload).props.bill.id,'bill-C');
  const dead=mounted.root.findByType(Upload).props.onChanged;
  await run(()=>mounted.unmount());mounted=null;const count=calls.length;await run(()=>dead());assert.equal(calls.length,count,'Retained unmounted callback issues no GET');
  assert.equal(calls.filter(call=>call[0]==='POST').length,0);
  console.log('PASS reload ownership, late completion and unmounted callback are guarded; zero POSTs');
+ await mount();
+ const beforeEditor=deferred();
+ get=url=>{assert.equal(url,'/bl-register/bill-A');return beforeEditor.promise;};
+ const openEditor=button('Buat Packing List').props.onClick;
+ await run(openEditor);
+ assert.equal(calls.at(-1)[1],'/bl-register/bill-A');
+ assert(text(mounted.toJSON()).includes('Memuat B/L…'));
+ get=async url=>{assert.equal(url,'/journeys/B');return {data:journey('B')};};
+ await run(()=>navigate('/shipments/B?tab=bills'));
+ const afterEditorSwitch=calls.length;
+ await run(openEditor);
+ await run(()=>beforeEditor.resolve({data:journey('A').bills[0]}));
+ assert.equal(calls.length,afterEditorSwitch,'Old editor opener cannot issue another read');
+ assert(!text(mounted.toJSON()).includes('Editor Packing List'),'Late editor read cannot appear on the next voyage');
+ console.log('PASS packing editor opens the selected B/L and does not survive navigation to another voyage');
  console.log('RESULT journey detail route scope passed; actual mounted router/resource/upload, synthetic API only');
 }finally{
  if(mounted)await run(()=>mounted.unmount());await server.close();ReactDOM.createPortal=portal;

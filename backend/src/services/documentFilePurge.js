@@ -2,14 +2,49 @@
 const fs = require('node:fs/promises');
 const prisma = require('../prisma');
 const { transaction } = require('./jpt');
-const { filePath } = require('./jobFiles');
+const jobFiles = require('./jobFiles');
+
+// The callback must finish before Prisma can commit. A failed INSERT inside
+// that callback cannot create an owner later, even if its DB reply was lost.
+// A failed COMMIT/readback is different: absence from a later read is not a fence.
+async function prepareStagedUpload(upload, prepare) {
+  let mayCommit = false;
+  const db = {
+    seaBill: prisma.seaBill,
+    bLImportSession: {
+      findUnique: query => prisma.bLImportSession.findUnique(query),
+      create: query => transaction(async tx => {
+        const row = await tx.bLImportSession.create(query);
+        mayCommit = true;
+        return row;
+      }),
+    },
+  };
+  try {
+    return await prepare(db);
+  } catch (error) {
+    // Names come from this request's private, UUID-named Multer upload only.
+    // No directory scan, ownership inference from absence, or unrelated unlink.
+    if (upload && !mayCommit) {
+      const filename = upload.filename;
+      try { await fs.unlink(jobFiles.filePath(filename)); }
+      catch (failure) {
+        if (failure.code !== 'ENOENT') {
+          try { await prisma.documentFilePurge.upsert({where:{filename},create:{filename},update:{}}); }
+          catch (queueFailure) { console.error('Upload cleanup unavailable:', queueFailure.code || 'DATABASE_ERROR'); }
+        }
+      }
+    }
+    throw error;
+  }
+}
 
 async function purge(filename) {
   try {
     return await transaction(async tx => {
       const task = await tx.documentFilePurge.findUnique({ where: { filename } });
       const relationalReferences = await tx.seaBillFile.count({ where: { filename } }) + await tx.jobDocument.count({ where: { filename } }) + await tx.bLImportSession.count({where:{filename}}) + await tx.journeyFile.count({where:{filename}}) + await tx.masterDocument.count({where:{filename}});
-      filePath(filename);
+      jobFiles.filePath(filename);
       if (!task) return { cleanupPending: false, sharedFileRetained: relationalReferences > 0 };
       const contains = value => typeof value === 'string' ? value === filename : Array.isArray(value) ? value.some(contains) : value && typeof value === 'object' ? Object.values(value).some(contains) : false;
       let jsonReference = false;
@@ -28,7 +63,7 @@ async function purge(filename) {
       if (task.lastError === 'REFERENCE_CREATION_NOT_COORDINATED') return { cleanupPending: true, cleanupDeferred: task.lastError };
       // Preserve ordinary document/import cleanup, with the final JSON check
       // above added to its existing relational protection.
-      try { await fs.unlink(filePath(filename)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      try { await fs.unlink(jobFiles.filePath(filename)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       await tx.documentFilePurge.delete({ where: { filename } });
       return { cleanupPending: false, sharedFileRetained: false };
     });
@@ -53,4 +88,4 @@ function startWorker() {
   };
   void drain(); const timer = setInterval(drain, 60000); timer.unref(); return timer;
 }
-module.exports = { purge, startWorker };
+module.exports = { purge, startWorker, prepareStagedUpload };

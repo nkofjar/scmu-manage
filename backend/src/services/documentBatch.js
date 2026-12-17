@@ -10,13 +10,27 @@ async function savedState(tx,saved){
  const createdBillIds=saved.createdBillIds||bills.filter(b=>saved.documentType==='BILL_OF_LADING'&&saved.fileIds.includes(b.registerData?.blSourceData?.fileId)).map(b=>b.id);
  return {...saved,journeyIds:[...new Set(bills.filter(b=>!require('./registerLifecycle').isTrashed(b)).map(b=>b.journeyId).filter(Boolean))],createdBillIds,attachedBillIds:saved.attachedBillIds||saved.billIds.filter(id=>!createdBillIds.includes(id)),trashedBillIds:bills.filter(require('./registerLifecycle').isTrashed).map(b=>b.id),activeBillIds:bills.filter(b=>!require('./registerLifecycle').isTrashed(b)&&b.files.some(f=>saved.fileIds.includes(f.id))).map(b=>b.id),missingFileIds,attachmentsPresent:missingFileIds.length===0};
 }
-async function present(tx,user,id){const session=await imports.get(tx,user,id);fail(session.extracted?.batch===true,'Bukan sesi unggah massal.',404);const {text:rawText,...extracted}=session.extracted;const references=extracted.referenceBillNumbers||[];return {id:session.id,originalName:session.originalName,mimeType:session.mimeType,expiresAt:session.expiresAt,...extracted,pageCount:Number.isInteger(extracted.pageCount)?extracted.pageCount:(extracted.pages?.length||null),...(extracted.saved?{saved:await savedState(tx,extracted.saved)}:{}),targets:await targets(tx,references)};}
-async function prepare(tx,user,file){
+async function present(tx,user,id){const session=await imports.get(tx,user,id);fail(session.extracted?.batch===true,'Bukan sesi unggah massal.',404);const {text:rawText,manualEntryPdfProof,manualEntryClaimed,...extracted}=session.extracted;const references=extracted.referenceBillNumbers||[];return {id:session.id,originalName:session.originalName,mimeType:session.mimeType,expiresAt:session.expiresAt,...extracted,pageCount:Number.isInteger(extracted.pageCount)?extracted.pageCount:(extracted.pages?.length||null),...(manualEntryPdfProof?.hash===session.hash&&manualEntryPdfProof?.referenceCount>1?{requiresBillSplit:true}:{}),...(extracted.saved?{saved:await savedState(tx,extracted.saved)}:{}),targets:await targets(tx,references)};}
+async function prepare(tx,user,file,onStageAttempt=()=>{}){
  await files.validateAttachment(file);text(file.originalname,'Nama file',255);
- let extracted;
- if(['application/pdf','image/jpeg','image/png'].includes(file.mimetype)){try{const document=await require('./blReader').read(file.path,file.mimetype);extracted=require('./blParser').parse(document);}catch(error){if(error.status!==422)throw error;extracted={parser:'MANUAL_ONLY',documentType:'UNKNOWN',referenceBillNumbers:[],fields:{},pages:[],warnings:['File tersimpan, tetapi pembacaan otomatis gagal. Periksa file asli dan isi manual.',error.message]};}}
- else extracted={parser:'MANUAL_ONLY',documentType:'UNKNOWN',referenceBillNumbers:[],fields:{},pages:[],warnings:['File tersimpan. Jenis dokumen dan nomor B/L tujuan perlu diisi admin.']};
- const hash=createHash('sha256').update(await fs.readFile(file.path)).digest('hex');
+ const pdf=file.mimetype==='application/pdf';
+ const hashFile=async()=>createHash('sha256').update(await fs.readFile(file.path)).digest('hex');
+ const before=pdf?await hashFile():null;
+ let extracted, referenceCount;
+ if(pdf||['image/jpeg','image/png'].includes(file.mimetype)){
+  try {
+   const document=await require('./blReader').read(file.path,file.mimetype);
+   extracted=require('./blParser').parse(document);
+   if(pdf)referenceCount=require('./packingEditor').pdfReferences(document,extracted).length;
+  } catch(error) {
+   if(error.status!==422)throw error;
+   extracted={parser:'MANUAL_ONLY',documentType:'UNKNOWN',referenceBillNumbers:[],fields:{},pages:[],warnings:['File tersimpan, tetapi pembacaan otomatis gagal. Periksa file asli dan isi manual.',error.message]};
+  }
+ } else extracted={parser:'MANUAL_ONLY',documentType:'UNKNOWN',referenceBillNumbers:[],fields:{},pages:[],warnings:['File tersimpan. Jenis dokumen dan nomor B/L tujuan perlu diisi admin.']};
+ const hash=await hashFile();
+ fail(!pdf||before===hash,'File sumber berubah saat dibaca. Unggah kembali dokumen.',409);
+ if(referenceCount!==undefined)extracted.manualEntryPdfProof={hash,referenceCount};
+ onStageAttempt();
  const session=await tx.bLImportSession.create({data:{filename:file.filename,originalName:file.originalname,mimeType:file.mimetype,size:file.size,hash,createdById:user.id,expiresAt:new Date(Date.now()+86400000),extracted:{...extracted,batch:true}}});return present(tx,user,session.id);
 }
 async function commit(tx,user,body){

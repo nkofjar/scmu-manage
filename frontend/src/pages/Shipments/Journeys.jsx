@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Link,useNavigate} from 'react-router-dom';
 import api from '../../api/client';
 import {PageHeader,Button} from '../../components/common';
@@ -7,16 +7,25 @@ import {usePageQuery} from '../../components/Layout/PageNavigation';
 import {useBL} from '../../i18n/bl.mjs';
 import {formatDate} from '../../utils/format.mjs';
 import DocumentBatch from '../BL/DocumentBatch';
+import {manualShipmentUrl} from '../BL/manualShipmentModel.mjs';
 import {journeyEditorPayload} from './journeyEditorPayload.mjs';
 
 export function JourneyEditor({initial={},onClose,onSaved}){
- const {t}=useBL(),[form,setForm]=useState({...initial,departureDate:initial.departureDate?.slice(0,10)||'',arrivalDate:initial.arrivalDate?.slice(0,10)||''}),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const {t}=useBL(),[busy,setBusy]=useState(false);
+ return <DetailModal title={initial.id?'Ubah pengiriman kapal':'Tambah pengiriman'} onClose={()=>!busy&&onClose()} width="max-w-3xl" actions={<Button type="submit" form="journey-form" disabled={busy}>{t('Simpan pengiriman')}</Button>}><JourneyEditorForm initial={initial} formId="journey-form" onBusy={setBusy} onSaved={data=>{onSaved(data);onClose();}}/></DetailModal>;
+}
 
+function JourneyEditorForm({initial={},formId,onBusy,onSaved,onChange,disabled=false,suspended=false}){
+ const {t}=useBL(),[form,setForm]=useState(()=>({...initial,departureDate:initial.departureDate?.slice(0,10)||'',arrivalDate:initial.arrivalDate?.slice(0,10)||''})),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const active=useRef(false),pending=useRef(false),latest=useRef(null);
+ latest.current={form,disabled,suspended};
+ useLayoutEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
+ useEffect(()=>{onChange?.(form);},[form,onChange]);
  const set=(k,v)=>setForm(old=>({...old,[k]:v}));
  const field=(key,label,type='text')=><label className="block text-sm space-y-1">{t(label)}<input aria-label={t(label)} className="input-field" type={type} maxLength={key==='notes'?2000:200} value={form[key]||''} onChange={e=>set(key,e.target.value)}/></label>;
- const submit=async e=>{e.preventDefault();setBusy(true);setError('');try{const data=(await api[form.id?'put':'post'](form.id?'/journeys/'+form.id:'/journeys',journeyEditorPayload(initial,form))).data;onSaved(data);onClose();}catch(e){setError(e.response?.data?.message||e.message);}finally{setBusy(false);}};
- return <DetailModal title={form.id?'Ubah pengiriman kapal':'Tambah pengiriman'} onClose={()=>!busy&&onClose()} width="max-w-3xl" actions={<Button type="submit" form="journey-form" disabled={busy}>{t('Simpan pengiriman')}</Button>}><form id="journey-form" onSubmit={submit} className="space-y-4" data-journey-editor><Notice message={error}/><p className="text-sm text-zinc-500">{t('Satu perjalanan kapal dapat memuat banyak B/L. Dokumen dapat ditambahkan setelah pengiriman dibuat.')}</p><fieldset disabled={busy} className="space-y-4">
- <div className="grid sm:grid-cols-2 gap-3">{field('vesselName','Nama kapal')}{field('voyageNumber','Voyage')}{field('period','Periode (tahun atau tahun-bulan)')}{field('destination','Pelabuhan tujuan')}{field('departureDate','Tanggal berangkat','date')}{field('arrivalDate','Tanggal tiba','date')}</div></fieldset></form></DetailModal>;
+ const submit=async e=>{e.preventDefault();if(!active.current||pending.current||latest.current.disabled||latest.current.suspended||latest.current.form!==form)return;pending.current=true;onBusy?.(true);setBusy(true);setError('');try{const data=(await api[form.id?'put':'post'](form.id?'/journeys/'+form.id:'/journeys',journeyEditorPayload(initial,form))).data;if(active.current)onSaved(data);}catch(e){if(active.current)setError(e.response?.data?.message||e.message);}finally{pending.current=false;if(active.current){setBusy(false);onBusy?.(false);}}};
+ return <form id={formId} onSubmit={submit} className="space-y-4" data-journey-editor><Notice message={error}/><p className="text-sm text-zinc-500">{t('Satu perjalanan kapal dapat memuat banyak B/L. Dokumen dapat ditambahkan setelah pengiriman dibuat.')}</p><fieldset disabled={busy||disabled||suspended} className="space-y-4">
+ <div className="grid sm:grid-cols-2 gap-3">{field('vesselName','Nama kapal')}{field('voyageNumber','Voyage')}{field('period','Periode (tahun atau tahun-bulan)')}{field('origin','Pelabuhan asal')}{field('destination','Pelabuhan tujuan')}{field('departureDate','Tanggal berangkat','date')}{field('arrivalDate','Tanggal tiba','date')}</div></fieldset></form>;
 }
 export function JourneyLifecycle({row,action,onClose,onSaved}){
  const {t}=useBL(),resource=useResource(`/journeys/${row.id}/lifecycle`),[reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');const ctx=resource.data,restore=action==='restore',archive=action==='archive';
@@ -38,7 +47,7 @@ export default function Journeys({trash=false}){
  const exportRows=async()=>{try{const r=await api.get('/journeys/export.xlsx',{params:filters,responseType:'blob'}),url=URL.createObjectURL(r.data),a=document.createElement('a');a.href=url;a.download='pengiriman-kapal.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){setError(e.message);}};
  return <div className="space-y-5" data-journey-list><PageHeader className="flex-col gap-4 lg:flex-row" title={t(trash?'Sampah pengiriman':'Pengiriman')} subtitle={t('Satu perjalanan kapal, seluruh B/L dan dokumen dalam satu tempat.')} action={<div className="flex flex-wrap gap-2"><Link className="btn btn-secondary px-4 py-2 rounded-lg text-sm" to={trash?'/bl-register':'/bl-register/trash'}>{t(trash?'Kembali ke Pengiriman':'Sampah')}</Link></div>}/>
  <div className="grid sm:grid-cols-3 gap-3">{[['totalJourneys','Pengiriman'],['totalBills','B/L'],['totalContainers','Kontainer']].map(([key,label])=><div className="card p-4" key={key}><p className="text-xs text-zinc-500">{t(label)}</p><p className="text-2xl mt-1">{resource.loading?'…':resource.data?.summary?.[key]??0}</p></div>)}</div>
- <TableToolbar action={!trash&&<DocumentBatch createJourneys autoOpen={initialCreate} onManual={()=>setEditing({})} onSaved={resource.reload}/>}><input className="input-field flex-1 min-w-0" aria-label={t('Cari kapal, voyage, atau B/L')} placeholder={t('Cari kapal, voyage, atau B/L')} value={filters.search} onChange={e=>set('search',e.target.value)}/><input className="input-field sm:max-w-40" aria-label={t('Periode')} placeholder={t('Periode')} value={filters.period} onChange={e=>set('period',e.target.value)}/>{!trash&&<select aria-label={t('Arsip')} className="input-field sm:max-w-44" value={filters.archived} onChange={e=>set('archived',e.target.value)}><option value="active">{t('Aktif')}</option><option value="archived">{t('Diarsipkan')}</option><option value="all">{t('Aktif dan arsip')}</option></select>}{!trash&&<Button variant="secondary" onClick={exportRows}>{t('Ekspor')}</Button>}</TableToolbar><Notice message={error||resource.error}/>
+ <TableToolbar action={!trash&&<DocumentBatch createJourneys autoOpen={initialCreate} onManualSaved={receipt=>navigate(manualShipmentUrl(receipt.journeyId))} onSaved={resource.reload}/>}><input className="input-field flex-1 min-w-0" aria-label={t('Cari kapal, voyage, atau B/L')} placeholder={t('Cari kapal, voyage, atau B/L')} value={filters.search} onChange={e=>set('search',e.target.value)}/><input className="input-field sm:max-w-40" aria-label={t('Periode')} placeholder={t('Periode')} value={filters.period} onChange={e=>set('period',e.target.value)}/>{!trash&&<select aria-label={t('Arsip')} className="input-field sm:max-w-44" value={filters.archived} onChange={e=>set('archived',e.target.value)}><option value="active">{t('Aktif')}</option><option value="archived">{t('Diarsipkan')}</option><option value="all">{t('Semua')}</option></select>}{!trash&&<Button variant="secondary" onClick={exportRows}>{t('Ekspor')}</Button>}</TableToolbar><Notice message={error||resource.error}/>
  {filters.task&&<p className="text-sm card p-3">{t('Pekerjaan ditampilkan berdasarkan pilihan dari dasbor.')} <button className="text-brand-500 underline" onClick={()=>set('task','')}>{t('Tampilkan semua pengiriman')}</button></p>}
  <DataTable mobileCards actionPlacement="row" rows={resource.rows} pagination={resource.pagination} empty={trash?'Sampah pengiriman kosong.':'Belum ada pengiriman.'} columns={[
  {key:'label',label:'Kapal & Voyage',primary:true,render:r=><><Link className="font-semibold text-brand-500" to={'/shipments/'+r.id}>{r.label}</Link><p className="table-subtext">{r.number}</p></>},{key:'period',label:'Periode',render:r=><>{r.period||'—'}{r.data?.periodConfirmed===false&&<small className="block text-amber-500">{t('Periode perlu diperiksa')}</small>}</>},

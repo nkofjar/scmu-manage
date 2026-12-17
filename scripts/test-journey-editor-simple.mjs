@@ -10,7 +10,7 @@ globalThis.localStorage={getItem:()=>null,setItem(){}};globalThis.window={localS
 globalThis.__journeyEditorAPI=Object.fromEntries(['get','post','put','delete','patch'].map(method=>[method,async()=>{throw Error('Unconfigured isolated API: '+method);} ]));
 const server=await createServer({configFile:false,envFile:false,cacheDir:join(process.env.TMPDIR,'journey-editor-vite'),esbuild:{jsx:'automatic'},root:fileURLToPath(new URL('../frontend',import.meta.url)),server:{middlewareMode:true,hmr:false,ws:false},appType:'custom',plugins:[{name:'isolated-editor-api',enforce:'pre',resolveId(source){if(/(?:^|\/)api\/client(?:\.js)?$/.test(source))return '\0isolated-editor-api';},load(id){if(id==='\0isolated-editor-api')return 'export default globalThis.__journeyEditorAPI;';}}]});
 let mounted;
-const initial={id:'j-fixture',version:17,vesselId:'vessel-link',voyageId:'voyage-link',vesselName:'KM FIXTURE',voyageNumber:'12',period:'2026-11',destination:'AMBON',departureDate:'2026-11-17T00:00:00.000Z',arrivalDate:'2026-11-19T00:00:00.000Z',notes:'  historical note\nexact  '};
+const initial={id:'j-fixture',version:17,vesselId:'vessel-link',voyageId:'voyage-link',vesselName:'KM FIXTURE',voyageNumber:'12',period:'2026-11',origin:'SURABAYA',origins:['SURABAYA','MEDAN'],destination:'AMBON',departureDate:'2026-11-17T00:00:00.000Z',arrivalDate:'2026-11-19T00:00:00.000Z',notes:'  historical note\nexact  '};
 try{
  const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
  const {JourneyEditor}=await server.ssrLoadModule('/src/pages/Shipments/Journeys.jsx');
@@ -26,14 +26,18 @@ try{
   await mount(language);
   assert.equal(mounted.root.findAllByType('select').length,0,'manual editor must not expose master vessel/voyage selectors');
   assert.deepEqual(reads,[],'opening manual editor must not eagerly fetch vessel or voyage masters');
-  assert.deepEqual(mounted.root.findAllByType('input').map(n=>n.props['aria-label']),language==='id'?['Nama kapal','Voyage','Periode (tahun atau tahun-bulan)','Pelabuhan tujuan','Tanggal berangkat','Tanggal tiba']:['Vessel name','Voyage','Period (year or year-month)','Port of destination','Departure date','Arrival date']);
+  const originLabel=language==='id'?'Pelabuhan asal':'Port of origin';
+  assert.deepEqual(mounted.root.findAllByType('input').map(n=>n.props['aria-label']),language==='id'?['Nama kapal','Voyage','Periode (tahun atau tahun-bulan)',originLabel,'Pelabuhan tujuan','Tanggal berangkat','Tanggal tiba']:['Vessel name','Voyage','Period (year or year-month)',originLabel,'Port of destination','Departure date','Arrival date']);
+  assert.equal(mounted.root.findByProps({'aria-label':originLabel}).props.value,'SURABAYA');
   assert(!text(mounted.toJSON()).includes(language==='id'?'Catatan':'Notes'),'retired notes control absent');
   await edit(language==='id'?'Pelabuhan tujuan':'Port of destination','SORONG');await submit();
   assert.equal(writes.length,1);assert.equal(writes[0].url,'/journeys/j-fixture');
   for(const key of ['vesselId','voyageId','notes','version'])assert.equal(writes[0].body[key],initial[key],`${key} survives unrelated save exactly`);
+  assert(!Object.hasOwn(writes[0].body,'origin'),'Unchanged origin does not become an edit');
   assert.equal(saved.length,1);assert.equal(closed,1);await unmount();
+  await mount(language);await edit(originLabel,'');await submit();assert.equal(writes[0].body.origin,'','Explicit clear is sent');await unmount();
  }
- console.log('PASS bilingual six-control editor, no eager masters, exact hidden links/notes/version preserved');
+ console.log('PASS bilingual seven-control editor: explicit origin, clear and omission on unrelated save, hidden links/notes/version preserved');
  await mount('id',{});await edit('Nama kapal','MANUAL SHIP');await submit();assert.equal(writes[0].url,'/journeys');assert.equal(writes[0].body.vesselName,'MANUAL SHIP');await unmount();
  await mount();api.put=async()=>{throw {response:{status:409,data:{message:'Linked B/L conflict'}}};};await submit();assert(text(mounted.toJSON()).includes('Linked B/L conflict'));assert.equal(saved.length,0);assert.equal(closed,0);await unmount();
  console.log('PASS create route and unchanged server conflict feedback');

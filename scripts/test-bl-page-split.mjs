@@ -60,6 +60,16 @@ try{
  await act(async()=>{await Promise.all([confirm(),confirm()]);});
  assert.equal(calls.filter(c=>c[0]==='post').length,beforePosts+1,'Double activation makes one POST');assert.deepEqual(calls.filter(c=>c[0]==='post').at(-1)[2],{ranges:[{start:1,end:2},{start:4,end:6}]});assert.deepEqual(received.at(-1),result.documents,'Parent receives unmodified staged DTOs, no business save');
  console.log('PASS integer/overlap/length/capacity validation, gap acknowledgement, edit invalidation and one-shot staging');
+ await reset();await click('Pisahkan PDF per B/L');await fill();await change(consent(),true);
+ const rejectedConfirm=button('Konfirmasi pemisahan').props.onClick;
+ post=async()=>{throw Object.assign(Error('synthetic protected PDF'),{response:{status:422,data:{splitRejected:true,message:'Synthetic protected PDF must be replaced'}}});};
+ await click('Konfirmasi pemisahan');
+ assert(text(mounted.root).includes('Synthetic protected PDF must be replaced'),'Explicit rejection exposes source correction');
+ assert(!button('Periksa hasil pemisahan'),'Marked rejection clears recovery fence');
+ assert.deepEqual(states.at(-1),{locked:false,busy:false},'Parent observes definite unlock');
+ assert.equal(consent().props.checked,false,'Retry requires new consent');
+ await change(consent(),true);const beforeRejectedReplay=calls.length;await act(async()=>rejectedConfirm());assert.equal(calls.length,beforeRejectedReplay,'Prior consent cannot be replayed');
+ post=async()=>({data:response()});await click('Konfirmasi pemisahan');
  const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
  const prepare=async()=>{await reset();await click('Pisahkan PDF per B/L');await fill();await change(consent(),true);};
  await prepare();const pending=deferred();post=()=>pending.promise;let request;const source=props.row.id;const cb=received.length;

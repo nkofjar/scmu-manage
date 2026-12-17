@@ -76,9 +76,9 @@ try{
   await update({initialIds:['b'],autoPreview:true});const count=requests.length;
   await act(async()=>source({target:{value:'AUTO'}}));assert.equal(requests.length,count,'Retained source callback must not preview A');
  });
- await run('retained confirmed output makes no publication request after editing',async()=>{
-  await mount({autoPreview:true});const check=mounted.root.findAllByType('input').find(n=>n.props.type==='checkbox');
-  await act(async()=>check.props.onChange({target:{checked:true}}));
+ await run('retained output makes no publication request after editing',async()=>{
+  await mount({autoPreview:true});
+  assert(!mounted.root.findAllByType('input').some(n=>n.props.type==='checkbox'));
   const retained=button('Unduh Excel').props.onClick;
   api.post=async(url,body)=>{requests.push(url);if(url.endsWith('/preview'))return {data:result(body.selection)};throw Error('Synthetic publication rejected');};
   await act(async()=>button('Ubah rincian').props.onClick());
@@ -87,22 +87,41 @@ try{
   const cargo=mounted.root.findByProps({'aria-label':'Uraian cetak C-a'});
   await act(async()=>cargo.props.onChange({target:{value:'Changed cargo'}}));
   await act(async()=>button('Pratinjau rekap').props.onClick());
-  await act(async()=>mounted.root.findAllByType('input').find(n=>n.props.type==='checkbox').props.onChange({target:{checked:true}}));
   await act(async()=>retained());
-  assert.equal(requests.filter(url=>url==='/operations/voyage-packing').length,0,'Fresh consent must not revive a callback for the old preview');
+  assert.equal(requests.filter(url=>url==='/operations/voyage-packing').length,0,'A new preview must not revive a callback for the old preview');
   await act(async()=>button('Unduh Excel').props.onClick());
   assert.equal(requests.filter(url=>url==='/operations/voyage-packing').length,1,'Fresh confirmed output must still reach publication');
  });
- await run('retained output cannot reuse revoked consent',async()=>{
-  await mount({autoPreview:true});const check=()=>mounted.root.findAllByType('input').find(n=>n.props.type==='checkbox');
-  await act(async()=>check().props.onChange({target:{checked:true}}));const retained=button('Unduh Excel').props.onClick;
-  api.post=async url=>{requests.push(url);throw Error('Synthetic publication rejected');};
-  await act(async()=>{check().props.onChange({target:{checked:false}});await retained();});
-  assert.equal(requests.filter(url=>url==='/operations/voyage-packing').length,0,'Revoking consent must synchronously block retained output');
+ await run('draft export 409 synchronously blocks retained output and reload only previews',async()=>{
+  await mount();
+  api.post=async(url,body)=>{requests.push(url);if(url.endsWith('/preview')){assert.equal(body.allowDraft,true);return {data:{...result(body.selection),draft:true}};}assert.equal(url,'/operations/voyage-packing/draft-export');throw Object.assign(Error('Stale draft'),{response:{status:409}});};
+  await act(async()=>button('Siapkan rekap').props.onClick());const retained=button('Unduh Excel').props.onClick;
+  await act(async()=>retained());assert(button('Unduh Excel').props.disabled);assert(html().includes('Stale draft'));
+  await act(async()=>retained());await act(async()=>button('Muat ulang dan tinjau').props.onClick());await act(async()=>retained());
+  assert.equal(requests.filter(url=>url.endsWith('/draft-export')).length,1);assert(!requests.includes('/operations/voyage-packing'));assert(!button('Unduh Excel').props.disabled);
+ });
+ await run('per-B/L print will not substitute a newer editor revision',async()=>{
+  const expectedEditor={id:'a',version:1,revision:'saved-editor'};
+  await mount({autoPreview:true,expectedEditor});
+  assert.equal(stage(),'SELECT');assert(html().includes('Revisi Packing List tersimpan berubah'));
+  assert(!requests.some(url=>url.endsWith('/preview')),'Unverified revision never reaches preview');
+  api.get=async()=>({data:{...bill('a'),registerData:{packingEditor:{revision:'saved-editor'}}}});
+  api.post=async(url,body)=>{requests.push(url);const data=result(body.selection);data.records[0].editorRevision='new-editor';return {data};};
+  await act(async()=>button('Siapkan rekap').props.onClick());assert.equal(stage(),'SELECT','A changed preview revision cannot be published');
+  api.post=async(url,body)=>{requests.push(url);const data=result(body.selection);data.records[0].editorRevision='saved-editor';return {data};};
+  await act(async()=>button('Siapkan rekap').props.onClick());assert.equal(stage(),'PREVIEW','The exact verified revision can preview');
+ });
+ await run('publication disables both outputs and ignores concurrent retained callbacks',async()=>{
+  await mount({autoPreview:true});const xls=button('Unduh Excel').props.onClick,pdf=button('Cetak / Simpan PDF').props.onClick;
+  const pending=deferred();let writing;
+  api.post=(url,body)=>{requests.push(url);assert.equal(body.confirmed,true);return pending.promise;};
+  await act(async()=>{writing=xls();await xls();await pdf();});
+  assert(button('Unduh Excel').props.disabled&&button('Cetak / Simpan PDF').props.disabled);
+  await act(async()=>{pending.reject(Error('Fixture rollback'));await writing;});
+  assert.equal(requests.filter(url=>url==='/operations/voyage-packing').length,1);
  });
  await run('stale output rejection cannot contaminate successor error',async()=>{
-  await mount({autoPreview:true});const check=mounted.root.findAllByType('input').find(n=>n.props.type==='checkbox');
-  await act(async()=>check.props.onChange({target:{checked:true}}));const old=deferred();api.post=()=>old.promise;
+  await mount({autoPreview:true});const old=deferred();api.post=()=>old.promise;
   let output;await act(async()=>{output=button('Unduh Excel').props.onClick();});
   await update({initialIds:['b'],autoPreview:false});await act(async()=>old.reject(Error('STALE OUTPUT ERROR')));await output;
   assert(!html().includes('STALE OUTPUT ERROR'),'Stale output catch must not update current scope');

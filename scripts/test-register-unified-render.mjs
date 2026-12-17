@@ -97,10 +97,11 @@ try {
  assert.equal((await server.ssrLoadModule('/src/pages/Shipments/DriverOperations.jsx')).ReceiptEvidenceTable,undefined,'unused standalone receipt manager retired; evidence stays in children and original archive');
  const {JourneyBillTable}=await server.ssrLoadModule('/src/pages/Shipments/JourneyDetail.jsx');
  assert.equal(typeof JourneyBillTable,'function','Journey summary must expose its actual B/L table for ownership regression coverage');
- const billTable=render(React.createElement(JourneyBillTable,{bills:[{id:'mixed-bl',billNumber:'BL-MIXED',containers:[],files:['DRAFT','FINAL','LEGACY','BILL_OF_LADING','PACKING_LIST','SUPPORTING','POD','DRIVER_BON'].map((category,i)=>({id:String(i),category}))},{id:'empty-bl',containers:[],files:[]}]}));
+ const billTable=render(React.createElement(JourneyBillTable,{onEditPacking(){},bills:[{id:'mixed-bl',billNumber:'BL-MIXED',containers:[],files:['DRAFT','FINAL','LEGACY','BILL_OF_LADING','PACKING_LIST','SUPPORTING','POD','DRIVER_BON'].map((category,i)=>({id:String(i),category}))},{id:'empty-bl',containers:[],files:[]}]}));
  assert(!billTable.includes('data-column="docs"')&&!billTable.includes('>File B/L</th>'),'Redundant File B/L column stays removed');
  assert(billTable.includes('href="/bl-register/mixed-bl"')&&billTable.includes('href="/bl-register/empty-bl"'),'B/L number remains the detail entry point');
- assert(billTable.includes('data-column="packing"')&&billTable.includes('Upload PL mitra')&&billTable.includes('Hapus file B/L'),'Automatic partner upload and attachment deletion remain available');
+ assert(billTable.includes('data-column="packing"')&&!billTable.includes('Upload PL mitra')&&billTable.includes('Hapus file B/L'),'Legacy PL upload is off the list; B/L attachment deletion stays independent');
+ assert(billTable.includes('Buka Packing List')&&billTable.includes('Buat Packing List'));
  assert(!billTable.includes('Kelola PL')&&!billTable.includes('Manage PL'),'Table never resurrects manual PL management');
  const archivedTable=render(React.createElement(JourneyBillTable,{bills:[{id:'archive-bl',archived:true,containers:[],files:[]}],readonly:true}));
  assert(!archivedTable.includes('Upload PL mitra')&&!archivedTable.includes('Kelola PL'),'Read-only table has no partner upload or manual management action');

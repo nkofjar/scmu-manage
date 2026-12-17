@@ -38,6 +38,25 @@ test('cached formulas are not evaluated and printed subtotal conflicts are visib
   assert(result.warnings.some(w => w.includes('no cached value')));
   assert(result.warnings.some(w => w.includes('printed subtotal differs')));
 });
+test('editor validates comparable decimal totals but never adds mixed units',async()=>{
+ const parse=async (rows,subtotal)=>{
+  const book=new ExcelJS.Workbook(),sheet=book.addWorksheet('PL');
+  for(const row of [[null,'SPNU 294.226-5 / SEAL 57100563'],['MERK: Toko'],['TGL','COLY','NAMA BARANG','SATUAN'],...rows.map(values=>[null,...values]),['SUB TOTAL',subtotal]])sheet.addRow(row);
+  return importer.parseWorkbook(Buffer.from(await book.xlsx.writeBuffer()),{summaryOnly:true,editorDraft:true});
+ };
+ const uniform=await parse([[1.25,'Barang A','KOLI'],[2.5,'Barang B','KOLI']],3.75);
+ assert.equal(uniform.totals.packages,3.75);
+ assert.deepEqual(uniform.totals.byUnit,{KOLI:3.75});
+ assert(!uniform.warnings.some(w=>w.includes('printed subtotal differs')));
+ const mixed=await parse([[1.25,'Barang A','SAK'],[2.5,'Barang B','BOX']],3.75);
+ assert.equal(mixed.totals.packages,null);assert.deepEqual(mixed.totals.byUnit,{SAK:1.25,BOX:2.5});
+ assert(mixed.warnings.some(w=>w.includes('printed subtotal cannot be compared')));
+ assert(!mixed.warnings.some(w=>w.includes('printed subtotal differs')));
+ const unknown=await parse([[null,'Barang A','KOLI'],[2.5,'Barang B','KOLI']],2.5);
+ assert.equal(unknown.totals.packages,null);assert.equal(unknown.totals.byUnit.KOLI,null);
+ assert(unknown.warnings.some(w=>w.includes('printed subtotal cannot be compared')));
+ assert((await parse([[1.25,'Barang A','KOLI']],5)).warnings.some(w=>w.includes('printed subtotal differs')));
+});
 test('fractional package counts are flagged rather than rounded into whole packages', async () => {
   const book = new ExcelJS.Workbook(); await book.xlsx.load(await sample());
   book.worksheets[0].getCell('C6').value = 300.00001;

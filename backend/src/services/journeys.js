@@ -45,15 +45,19 @@ function normalize(body,before={}){
  return value;
 }
 function compatible(j,b){return (!j.vesselName||!b.vesselName||vesselKey(j.vesselName)===vesselKey(b.vesselName))&&(!j.voyageNumber||!b.voyageNumber||voyageKey(j.voyageNumber)===voyageKey(b.voyageNumber))&&(!j.destination||!b.portOfDischarge||keyText(j.destination)===keyText(b.portOfDischarge))&&(!j.voyageId||!b.voyageId||j.voyageId===b.voyageId);}
-async function save(tx,user,id,body){
+function duplicateJourney(existingJourneyId){return Object.assign(new Error('Pengiriman kapal/voyage/periode/tujuan ini sudah ada. Buka pengiriman tersebut untuk menambahkan B/L.'),{status:409,existingJourneyId});}
+const originOf=row=>typeof row?.data?.origin==='string'?row.data.origin.trim()||null:null;
+async function save(tx,user,id,body,{origin}={}){
  const before=id?await get(tx,id):null;if(before)mutable(before,body.version);
+ const originInput=body.origin===undefined?origin:body.origin;
+ const originChange=originInput===undefined?{}:{origin:text(typeof originInput==='string'?originInput.trim():originInput,'Pelabuhan asal',200,true)};
  const fields=normalize(body,before||{});fail(!fields.voyageId||fields.vesselId,'Pilih kapal untuk voyage tersebut.');if(fields.vesselId)await require('./vessels').links(tx,{...fields,portOfDischarge:fields.destination},before||{});
  if(fields.voyageId){const v=await tx.voyage.findUnique({where:{id:fields.voyageId}});fail(!fields.period||fields.period===v.period,'Periode harus sesuai dengan master voyage.');fields.period=v.period;}
  if(before)fail(before.bills.filter(b=>!isTrashed(b)).every(b=>compatible(fields,b)),'Kapal, voyage, atau tujuan berbeda dengan B/L yang terhubung. Periksa B/L sebelum mengubah identitas perjalanan.',409);
- const activeKey=keyOf(fields);if(activeKey){const other=await tx.shippingJourney.findFirst({where:{activeKey,...(id?{id:{not:id}}:{})}});fail(!other,'Pengiriman kapal/voyage/periode/tujuan ini sudah ada. Buka pengiriman tersebut untuk menambahkan B/L.',409);}
- const data={...fields,activeKey,data:{...(before?.data||{}),periodConfirmed:Boolean(fields.period),...(before&&deadlinesConfigured(before)?{deadlines:{...before.data.deadlines,etaDate:fields.arrivalDate?new Date(fields.arrivalDate).toISOString():null}}:{})}};
+ const activeKey=keyOf(fields);if(activeKey){const other=await tx.shippingJourney.findFirst({where:{activeKey,...(id?{id:{not:id}}:{})}});if(other)throw duplicateJourney(other.id);}
+ const data={...fields,activeKey,data:{...(before?.data||{}),...originChange,periodConfirmed:Boolean(fields.period),...(before&&deadlinesConfigured(before)?{deadlines:{...before.data.deadlines,etaDate:fields.arrivalDate?new Date(fields.arrivalDate).toISOString():null}}:{})}};
  const row=before?await tx.shippingJourney.update({where:{id},data:{...data,version:{increment:1}}}):await tx.shippingJourney.create({data:{...data,number:'PGR-'+randomUUID().slice(0,12).toUpperCase(),createdById:user.id}});
- await audit(tx,user,before?'JOURNEY_UPDATED':'JOURNEY_CREATED','ShippingJourney',row.id,{fields});return present(await get(tx,row.id));
+ await audit(tx,user,before?'JOURNEY_UPDATED':'JOURNEY_CREATED','ShippingJourney',row.id,{fields:{...fields,...originChange}});return present(await get(tx,row.id));
 }
 async function forBill(tx,user,body){
  if(!tx.shippingJourney)return null;
@@ -70,9 +74,9 @@ async function forBill(tx,user,body){
 }
 const visibleBills=row=>(row.bills||[]).filter(b=>!isTrashed(b)||row.deletedAt&&row.data?.trash?.billIds?.includes(b.id));
 function summary(row){
- const bills=visibleBills(row),containers=new Map(),origins=new Set(),files=new Set((row.files||[]).map(f=>f.filename));
+ const origin=originOf(row),bills=visibleBills(row),containers=new Map(),origins=new Set(origin?[origin]:[]),files=new Set((row.files||[]).map(f=>f.filename));
  for(const b of bills){if(b.portOfLoading)origins.add(b.portOfLoading);for(const c of require('./blRegister').normalize({},b).containers){const key=keyText(c.number);if(key&&!containers.has(key))containers.set(key,{...c,billIds:[b.id]});else if(key)containers.get(key).billIds.push(b.id);}for(const f of b.files||[])if(f.filename)files.add(f.filename);}
- return {billCount:bills.filter(b=>b.billNumber).length,detailCount:bills.length,draftCount:bills.filter(b=>!b.billNumber).length,containerCount:containers.size,documentCount:files.size,origins:[...origins],containers:[...containers.values()],missingBL:bills.filter(b=>!require('./blRegister').availability(b).billOfLading).length};
+ return {billCount:bills.filter(b=>b.billNumber).length,detailCount:bills.length,draftCount:bills.filter(b=>!b.billNumber).length,containerCount:containers.size,documentCount:files.size,origin,origins:[...origins],containers:[...containers.values()],missingBL:bills.filter(b=>!require('./blRegister').availability(b).billOfLading).length};
 }
 function present(row,detail=true){
  const {bills,files,...data}=row;const counts=summary(row);
@@ -157,4 +161,4 @@ async function costs(tx,id){
 }
 
 function virtualBill(row){return {id:row.id,version:row.version,billNumber:row.number,portOfDischarge:row.destination,containers:summary(row).containers,files:[...row.files,...row.bills.filter(b=>!isTrashed(b)).flatMap(b=>b.files)],registerData:row.data,archivedAt:row.archivedAt,deleted:Boolean(row.deletedAt)};}
-module.exports={costSummary,deadlineDates,deadlines,saveDeadlines,include,get,packingSources,mutable,normalize,keyOf,compatible,save,forBill,summary,present,list,documents,billDocumentFiles,attach,attachDriverEvidence,attachPacking,isSupportingDocumentCategory,linkFile,setFileLinks:require('./journeyDocuments').setLinks,removeFile:require('./journeyDocuments').remove,costs,virtualBill};
+module.exports={costSummary,deadlineDates,deadlines,saveDeadlines,include,get,packingSources,mutable,normalize,keyOf,compatible,originOf,save,forBill,summary,present,list,documents,billDocumentFiles,attach,attachDriverEvidence,attachPacking,isSupportingDocumentCategory,linkFile,setFileLinks:require('./journeyDocuments').setLinks,removeFile:require('./journeyDocuments').remove,costs,virtualBill};

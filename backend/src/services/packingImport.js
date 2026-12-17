@@ -56,8 +56,21 @@ function numeric(value, scale = 4) {
   try { const n = new Prisma.Decimal(input); return n.isFinite() && n.gte(0) && n.lte(1000000) ? (scale == null ? n : n.toDecimalPlaces(scale)).toString() : null; } catch { return null; }
 }
 const total = (items, key) => items.reduce((n, item) => n.plus(item[key] || 0), new Prisma.Decimal(0)).toString();
+const unitKey = unit => /^(?:COLY|COLLY|COLLI|COLI|KOLI)$/i.test(unit||'') ? 'KOLI' : unit?.trim().toUpperCase() || null;
+function editorTotals(items) {
+  const units = new Map(); let complete = items.length>0;
+  for (const item of items) {
+    const unit=unitKey(item.packageUnit);
+    if (!unit) { complete=false; continue; }
+    if (item.quantity==null) { complete=false; units.set(unit,null); }
+    else if (units.get(unit)!==null) units.set(unit,(units.get(unit)||new Prisma.Decimal(0)).plus(item.quantity));
+  }
+  const comparable=complete&&units.size===1;
+  const unit=comparable?units.keys().next().value:null;
+  return {unit,value:unit?units.get(unit):null,byUnit:Object.fromEntries([...units].map(([key,value])=>[key,value===null?null:Number(value)]))};
+}
 
-async function parseWorkbook(buffer,{summaryOnly=false}={}) {
+async function parseWorkbook(buffer,{summaryOnly=false,editorDraft=false}={}) {
   fail(Buffer.isBuffer(buffer) && buffer.length >= 22, 'Invalid XLSX file', 415);
   validateArchive(buffer);
   const book = new ExcelJS.Workbook();
@@ -68,10 +81,11 @@ async function parseWorkbook(buffer,{summaryOnly=false}={}) {
   // branch still uses its existing normalized field limits.
   const sourceText = (value, limit) => summaryOnly ? value : value.slice(0, limit);
   const headerLabels={partnerName:/^(?:MITRA|NAMA PERUSAHAAN)(?=\s*:|\s*$)\s*:?\s*/i,vesselName:/^(?:KAPAL|NAMA KAPAL)(?=\s*:|\s*$)\s*:?\s*/i,voyageNumber:/^(?:VOY(?:AGE)?|NO\.? PELAYARAN)(?=\s*:|\s*$)\s*:?\s*/i,billNumber:/^(?:NO\.?\s*B\/?L|NOMOR\s+B\/?L)(?=\s*:|\s*$)\s*:?\s*/i,departureDate:/^(?:BERANGKAT|TGL\.? BERANGKAT|ETD)(?=\s*:|\s*$)\s*:?\s*/i,arrivalDate:/^(?:TIBA|TGL\.? TIBA|ETA)(?=\s*:|\s*$)\s*:?\s*/i,storageDate:/^(?:TGL\.? STORAGE|STORAGE)(?=\s*:|\s*$)\s*:?\s*/i,demurrageDate:/^(?:TGL\.? DEM[OU]R+AGE|DEM[OU]R+AGE)(?=\s*:|\s*$)\s*:?\s*/i};
+  if (editorDraft) headerLabels.senderName = /^(?:PENGIRIM|SHIPPER|SENDER)(?=\s*:|\s*$)\s*:?\s*/i;
   let visited = 0;
   for (const sheet of book.worksheets) {
     fail(sheet.rowCount <= 10000 && sheet.columnCount <= 100, 'Worksheet exceeds import limits');
-    let currentContainer = null; let group = null; let columns = null;
+    let currentContainer = null; let group = null; let columns = null; let packageUnit = null;
     for (let r = 1; r <= sheet.rowCount; r++) {
       const location = `${sheet.name}!${r}`; const row = sheet.getRow(r);
       visited += row.cellCount; fail(visited <= 200000, 'Workbook exceeds cell import limit');
@@ -103,7 +117,8 @@ async function parseWorkbook(buffer,{summaryOnly=false}={}) {
         if (/^[A-Z]{4}\d{7}$/.test(number)) {
           if (currentContainer?.number !== number) group = null;
           const printedSize = line.match(/(?:\b(?:SIZE|UKURAN|TYPE|TIPE)\s*[:.]?\s*|\/\s*)(20|21|40|45)\s*(?:FT|FEET|['′]|DV|HC|GP)?\b/i);
-          currentContainer = { number, seal: container[3].toUpperCase(), ...(printedSize ? {size:printedSize[1]} : {}) };
+          const printedType = editorDraft && line.match(/\b(?:TYPE|TIPE)\s*[:.]?\s*((?:20|21|40|45)\s*(?:FG|FB|GP|DC|HC|ST|DV))\b/i)?.[1];
+          currentContainer = { number, seal: container[3].toUpperCase(), ...(printedSize ? {size:printedSize[1]} : {}), ...(printedType ? {containerType:printedType} : {}) };
           const old = containers.get(number);
           if (old && old.seal !== currentContainer.seal) warnings.add(`${location}: conflicting seals for ${number}`);
           if (old?.size && currentContainer.size && old.size !== currentContainer.size) warnings.add(`${location}: conflicting ukuran for ${number}`);
@@ -120,6 +135,7 @@ async function parseWorkbook(buffer,{summaryOnly=false}={}) {
       if (mark) {
         if (!currentContainer) { warnings.add(`${location}: recipient has no container header`); group = null; continue; }
         group = { id: `group-${groups.length + 1}`, containerNumber: currentContainer.number, sealNumber: currentContainer.seal, ...(currentContainer.size ? {size:currentContainer.size} : {}),
+          ...(currentContainer.containerType ? {containerType:currentContainer.containerType} : {}),
           recipientName: sourceText(mark[1], 250), recipientAddress: null, recipientPhone: null,
           sourceMark: sourceText(mark[1], 1500), sourceSheet: sheet.name, sourceRow: r, items: [], notes: null };
         groups.push(group); continue;
@@ -135,6 +151,7 @@ async function parseWorkbook(buffer,{summaryOnly=false}={}) {
             if (!/^(?:COL[LYI]|NAMA\s*BARANG|UKURAN)/i.test(label) && !/^(?:TGL|TOKO|SATUAN|UNIT|UOM|P|L|T|NO\.?)$/i.test(label) && !/M3|M³|CBM/i.test(label)) warnings.add(`${location}: unrecognized source content: unsupported table column ${label}`);
           }
         }
+        if (editorDraft) packageUnit = /^(?:COLY|COLLY|COLLI|COLI|KOLI)$/i.test(labels[columns.packages]) ? 'KOLI' : null;
         // Merged UKURAN header repeats across E:G. Dimension subheader is on the next row.
         continue;
       }
@@ -147,7 +164,14 @@ async function parseWorkbook(buffer,{summaryOnly=false}={}) {
         ? !cargoRow && labels.some(label => /^(?:SUB\s*TOTAL|TOTAL)\s*:?\s*$/i.test(label))
         : /SUB\s*TOTAL|^TOTAL\b/i.test(line);
       if (subtotal) {
-        if (/SUB\s*TOTAL/i.test(line) && numeric(values[columns.packages]) != null && !new Prisma.Decimal(total(group.items, 'packages')).eq(numeric(values[columns.packages]))) warnings.add(`${location}: printed subtotal differs from item rows`);
+        const printed=numeric(values[columns.packages],editorDraft?null:4);
+        if (/SUB\s*TOTAL/i.test(line) && printed!=null) {
+          if (editorDraft) {
+            const expected=editorTotals(group.items),printedUnit=unitKey(labels[columns.unit]||packageUnit);
+            if (!expected.value||!printedUnit||expected.unit!==printedUnit) warnings.add(`${location}: printed subtotal cannot be compared; quantities or units are incomplete or differ`);
+            else if (!expected.value.eq(printed)) warnings.add(`${location}: printed subtotal differs from item rows`);
+          } else if (!new Prisma.Decimal(total(group.items, 'packages')).eq(printed)) warnings.add(`${location}: printed subtotal differs from item rows`);
+        }
         continue;
       }
       if (summaryOnly) {
@@ -168,6 +192,14 @@ async function parseWorkbook(buffer,{summaryOnly=false}={}) {
       measurement('lengthCm', columns.dimensions, 3);
       measurement('widthCm', columns.dimensions >= 0 ? columns.dimensions + 1 : -1, 3);
       measurement('heightCm', columns.dimensions >= 0 ? columns.dimensions + 2 : -1, 3);
+      if (editorDraft) {
+        const printedUnit = columns.unit >= 0 ? labels[columns.unit] || null : null;
+        if (!description || count == null) warnings.add(`${location}: incomplete item row; review the original document`);
+        if (description || count != null || printedUnit) {
+          group.items.push({description:description || null, quantity:count, packageUnit:printedUnit ?? (count != null ? packageUnit : null), ...measurements});
+        }
+        continue;
+      }
       if (summaryOnly && columns.unit >= 0 && labels[columns.unit] && !/^(?:COLY|COLLY|COLLI|COLI|KOLI)$/i.test(labels[columns.unit])) warnings.add(`${location}: satuan / unit kemasan bertentangan dengan COLY: ${labels[columns.unit]}`);
       if (!description || count == null) {
         if (summaryOnly) {
@@ -191,9 +223,10 @@ async function parseWorkbook(buffer,{summaryOnly=false}={}) {
   if (!populated.length) throw Object.assign(new Error('No supported Packing List item rows found. Keep the original document and transcribe it manually.'), { status: 422, code: 'PACKING_LAYOUT_UNSUPPORTED' });
   fail(populated.length <= 200 && populated.every(g => g.items.length <= 500), 'Packing List exceeds group or item limits');
   warnings.add('M3/TN values are not treated as CBM until the admin confirms the unit');
+  const items=populated.flatMap(g=>g.items),editorTotal=editorDraft?editorTotals(items):null;
   return { parser: 'BILBA_COLUMNS_V1', hash: createHash('sha256').update(buffer).digest('hex'), headings,sourceHeader,
     containers: [...containers.values()], groups: populated, warnings: [...warnings],
-    totals: { containers: new Set(populated.map(g => g.containerNumber)).size, groups: populated.length, items: populated.reduce((n, g) => n + g.items.length, 0), packages: Number(total(populated.flatMap(g => g.items), 'packages')) } };
+    totals: { containers: new Set(populated.map(g => g.containerNumber)).size, groups: populated.length, items: items.length, ...(editorTotal?{packages:editorTotal.value===null?null:Number(editorTotal.value),byUnit:editorTotal.byUnit}:{packages:Number(total(items,'packages'))}) } };
 }
 
 async function readOriginal(buffer,options) {
@@ -203,7 +236,7 @@ async function readOriginal(buffer,options) {
     if (error.code !== 'PACKING_LAYOUT_UNSUPPORTED') throw error;
     return { parser: 'MANUAL_ONLY', hash: createHash('sha256').update(buffer).digest('hex'), headings: [], containers: [], groups: [],
       warnings: ['Format belum dikenali. File asli tersimpan; lanjutkan transkripsi manual pada tab Packing List.'],
-      totals: { containers: 0, groups: 0, items: 0, packages: 0 } };
+      totals: { containers: 0, groups: 0, items: 0, ...(options?.editorDraft?{packages:null,byUnit:{}}:{packages:0}) } };
   }
 }
 

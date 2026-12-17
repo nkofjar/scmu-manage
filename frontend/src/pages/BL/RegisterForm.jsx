@@ -19,7 +19,7 @@ function Group({ title, disabled, children, columns = 3 }) {
   const { t } = useBL();
   return <fieldset disabled={disabled} className="bl-form-group"><legend className="sr-only">{t(title)}</legend><h2>{t(title)}</h2><div className={`grid sm:grid-cols-2 ${columns === 3 ? 'xl:grid-cols-3' : ''} gap-4`}>{children}</div></fieldset>;
 }
-export default function RegisterForm({ initial, onSaved, formId, hideActions = false, onStateChange, readOnly = false, scopeGuard }) {
+export default function RegisterForm({ initial, onSaved, formId, hideActions = false, onStateChange, readOnly = false, scopeGuard, journeyOrigin }) {
   const { t } = useBL(); const navigate = useNavigate(); const location = useLocation(); const generatedId = useId();
   const [form, setForm] = useState(() => initial ? structuredClone(initial) : { register: { dateMeaning: 'UNCONFIRMED' } });
   const [saving, setSaving] = useState(false); const [error, setError] = useState(''); const [conflict, setConflict] = useState(false);
@@ -85,7 +85,7 @@ export default function RegisterForm({ initial, onSaved, formId, hideActions = f
       else setError(stale?t('This record changed. Reload before editing again. Your unsaved values are retained.'):err.response?.data?.message||err.message);
     } finally { busy.current=false;if(active())setSaving(false); }
   };
-  const fields = entries => entries.map(([key, label]) => <Input key={key} label={label} value={form[key]} readOnly={key==='vesselName'&&!!form.vesselId||key==='voyageNumber'&&!!form.voyageId} maxLength={key === 'billNumber' ? 100 : 200}  onChange={value => update(key, value)} />);
+  const fields = entries => entries.map(([key, label]) => {const followsJourney=key==='portOfLoading'&&!form.id&&!!journeyOrigin;return <Input key={key} label={label} value={followsJourney?journeyOrigin:form[key]} readOnly={followsJourney||key==='vesselName'&&!!form.vesselId||key==='voyageNumber'&&!!form.voyageId} maxLength={key === 'billNumber' ? 100 : 200} onChange={value => {if(!followsJourney)update(key,value);}} />;});
   const extraFields = entries => entries.map(([key, label]) => <Input key={key} label={label} value={form.register?.[key]} maxLength={key === 'additionalNotes' ? 2000 : 200} onChange={value => register(key, value)} />);
   return <form id={formId || generatedId} onSubmit={save} className="bl-editor space-y-4" data-bl-form>
     <Notice message={error} />

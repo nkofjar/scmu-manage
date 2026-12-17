@@ -6,6 +6,28 @@ const service=require('../services/journeys'),lifecycle=require('../services/jou
 router.use(authenticate,authorize(...STAFF));
 router.get('/',route(async(req,res)=>res.json(await transaction(tx=>service.list(tx,req.query)))));
 router.post('/',route(async(req,res)=>res.status(201).json(await transaction(tx=>service.save(tx,req.user,null,req.body)))));
+const manualEntry=require('../services/journeyManualEntry');
+router.post('/manual-entry/packing-source',require('../middleware/rateLimiter').uploadLimiter,route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ fail(req.is('multipart/form-data'),'Unggah file Excel sebagai multipart/form-data.',415);
+ await new Promise((resolve,reject)=>files.uploadAny(req,res,e=>e?reject(e):resolve()));
+ const data=await require('../services/documentFilePurge').prepareStagedUpload(req.file,db=>
+  require('../services/packingEditor').stageManualEntryExcel(db,req.user,req.file,()=>{}));
+ return res.status(201).json(data);
+}));
+router.post('/manual-entry',route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ try{return res.status(201).json(await manualEntry.save(prisma,req.user,req.body));}
+ catch(error){const rejection=manualEntry.rejection(error);if(!rejection)throw error;return res.status(rejection.status).json(rejection.body);}
+}));
+router.get('/manual-entry/:operationId',route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ return res.json(await manualEntry.read(prisma,req.user,req.params.operationId));
+}));
+router.get('/manual-entry/pdf-source/:sessionId',route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ return res.json(await manualEntry.qualifyPdf(prisma,req.user,req.params.sessionId));
+}));
 router.get('/export.xlsx',route(async(req,res)=>{
  const rows=[];let page=1,result;do{result=await service.list(prisma,{...req.query,page,limit:200});fail(result.pages<=500,'Batasi filter ekspor.');rows.push(...result.data);page++;}while(page<=result.pages);
  const book=new(require('exceljs').Workbook)(),sheet=book.addWorksheet('Pengiriman');sheet.columns=[['number','Pengiriman'],['vesselName','Kapal'],['voyageNumber','Voyage'],['period','Periode'],['origins','Pelabuhan asal'],['destination','Tujuan'],['billCount','Jumlah B/L'],['containerCount','Kontainer'],['documentCount','Dokumen'],['arrivalDate','Tanggal tiba']].map(([key,header])=>({key,header,width:24}));for(const row of rows)sheet.addRow({...row,origins:row.origins.join(', ')});sheet.views=[{state:'frozen',ySplit:1}];res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').attachment('pengiriman-kapal.xlsx');await book.xlsx.write(res);res.end();

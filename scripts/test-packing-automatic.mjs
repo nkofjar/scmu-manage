@@ -22,7 +22,7 @@ try{
  const button=label=>mounted.root.findAllByType('button').find(n=>text(n)===label);
  await act(async()=>button('Buka Packing List').props.onClick());
  assert.equal(mounted.root.findByProps({'data-voyage-packing':true}).props['data-stage'],'PREVIEW');
- assert.deepEqual(calls.find(c=>c[0]==='POST')[2],{selection:[{id:'a',version:1}],outputScope:'VOYAGE'},'automatic backend source selection has explicit scope and no client overrides');
+ assert.deepEqual(calls.find(c=>c[0]==='POST')[2],{selection:[{id:'a',version:1}],outputScope:'VOYAGE',allowDraft:true},'automatic preview opts into drafts with explicit scope and no client overrides');
  assert(!calls.some(c=>c[0]==='POST'&&!c[1].endsWith('/preview')));
  assert(!button('Hasil tersimpan & revisi'),'Retired recap history trigger is absent from creation');
  assert(!calls.some(c=>/^\/journeys\/[^/]+\/files$/.test(c[1])),'Creation does not load the retired recap archive');
