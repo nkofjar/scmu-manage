@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import { Button } from '../../components/common';
@@ -15,6 +15,12 @@ import { batchRow, batchOutcome, resolveBatchBL } from './documentBatchModel.mjs
 import {sanitizeBatchReviewDraft} from './batchReviewDraft.mjs';
 import JourneyImportGroups from '../Shipments/JourneyImportGroups';
 import {journeyGroupKey,journeyGroupPlan,journeyGroupValid} from '../Shipments/journeyImportModel.mjs';
+import ShipmentBatchWorkspace from './ShipmentBatchWorkspace';
+import './shipmentBatchWorkspace.css';
+import ManualShipmentEntry, { ManualShipmentFeedback, ManualShipmentPaper, ManualShipmentSummary, useManualShipmentSave, useShipmentDraftStore } from './ManualShipmentEntry';
+import { activeBillSource, applyBillSource, applyPackingSource, emptyManualShipment, hasManualShipment, hasPackingDraft, hasUnresolvedSource, manualShipmentUrl, packingSourceEndpoint, splitPending, stagedBillSource, stagedPackingSource } from './manualShipmentModel.mjs';
+import { localFingerprint } from './packingListEditorModel.mjs';
+import { useManualShipmentText } from './manualShipmentText.mjs';
 
 const types = { BILL_OF_LADING: 'B/L', DELIVERY_ORDER: 'Delivery Order (DO)', POWER_OF_ATTORNEY: 'Surat kuasa', SUPPORTING: 'Dokumen pendukung', UNKNOWN: 'Tentukan jenis dokumen' };
 const labels = { vesselName: 'Nama kapal', voyageNumber: 'Nomor voyage', carrierName: 'Pelayaran', shipperName: 'Pengirim pada dokumen', consigneeName: 'Penerima pada dokumen', notifyPartyName: 'Notify party', portOfLoading: 'Pelabuhan asal', portOfDischarge: 'Pelabuhan tujuan', issueDate: 'Tanggal penerbitan B/L' };
@@ -22,43 +28,144 @@ const references = row => row.documentType === 'BILL_OF_LADING' ? [row.fields.bi
 
 export default function DocumentBatch(props) {
   const {user}=useAuth();
-  const scope=JSON.stringify([user?.id,props.createJourneys,props.journey?.id,props.blOnly]);
+  const direct=props.createJourneys && !props.journey && Boolean(props.onManualSaved);
+  const scope=JSON.stringify([user?.id,props.createJourneys,props.journey?.id,props.blOnly,direct]);
+  if(direct) return <UnifiedShipment key={scope} actor={user?.id} {...props}/>;
   return <BatchTask key={scope} {...props} blOnly={Boolean(props.blOnly||props.createJourneys)}/>;
 }
 
-function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=false, blOnly=false, buttonLabel }) {
-  const { t } = useBL(), { user } = useAuth();
+const pendingSources = draft => draft.bills.some(hasUnresolvedSource);
+const byKey = (draft,key) => draft.bills.find(bill => bill.key===key);
+const mapBill = (draft,key,edit) => ({...draft,bills:draft.bills.map(row => row.key===key ? edit(row) : row)});
+
+function UnifiedShipment({actor, autoOpen, onManualSaved, onSaved, buttonLabel}) {
+  const {t}=useBL(), text=useManualShipmentText(), formId=useId();
+  const [open,setOpen]=useState(Boolean(autoOpen)), [closePrompt,setClosePrompt]=useState(false);
+  const control=useRef({open,closePrompt});control.current={open,closePrompt};
+  const [state,store]=useShipmentDraftStore(actor, emptyManualShipment);
+  const {draft,selected,status}=state;
+  const selectedRow=byKey(draft,selected);
+  const save=useManualShipmentSave({store,status,enabled:open&&!closePrompt,canSubmit:()=>!pendingSources(store.get().draft),onSaved:receipt=>{
+    control.current.open=false;setOpen(false);store.clear();onManualSaved(receipt);
+  }});
+  const opened=useRef(false);
+  useEffect(()=>{if(autoOpen&&!opened.current){opened.current=true;setOpen(true);}},[autoOpen]);
+  useLayoutEffect(()=>{control.current.open=Boolean(autoOpen);return()=>{control.current.open=false;};},[]);
+  const begin = () => { control.current.open=true;setOpen(true); };
+  const finish = () => { control.current={open:false,closePrompt:false};setOpen(false);setClosePrompt(false); };
+  const close = () => {
+    if(control.current.closePrompt)return;
+    if(store.get().status.phase==='edit'&&hasManualShipment(store.get().draft)){control.current.closePrompt=true;setClosePrompt(true);}
+    else finish();
+  };
+  const canEdit = () => control.current.open && !control.current.closePrompt && store.get().status.phase==='edit';
+  const edit = change => {
+    if(!canEdit())return false;
+    const current=store.get(), next=change(current.draft);
+    if(next===current.draft)return false;
+    store.set(old=>({...old,draft:next}));return true;
+  };
+  const select=key=>{
+    if(!canEdit() || key!==null&&!byKey(store.get().draft,key))return;
+    store.set(old=>old.selected===key ? old : {...old,selected:key,selection:{}});
+  };
+  const pick=async(kind,file,row,selection)=>{
+    const current=store.get(), key=row.key;
+    if(!canEdit()||current.selected!==key||current.selection!==selection||byKey(current.draft,key)!==row||hasUnresolvedSource(row))return;
+    const bl=kind==='bl', reading=bl?'blReading':'packingReading', errorKey=bl?'blError':'packingError';
+    if(bl ? row.blSource : row.packingSource)return;
+    const valid=bl ? /\.pdf$/i.test(file.name) : /\.xlsx$/i.test(file.name);
+    if(!valid||!file.size||file.size>5*1024*1024){edit(d=>mapBill(d,key,bill=>({...bill,[errorKey]:text(bl?'Gunakan PDF B/L hingga 5 MB.':'Gunakan file Excel .xlsx hingga 5 MB.')})));return;}
+    const token=crypto.randomUUID();
+    if(!edit(d=>mapBill(d,key,bill=>({...bill,[reading]:token,[errorKey]:null}))))return;
+    // The request starts synchronously under the active selector. A later read can
+    // complete while another B/L is selected, but can only land on this key/token.
+    const settle=(apply)=>store.set(old=>{
+      if(old.status.phase!=='edit'||byKey(old.draft,key)?.[reading]!==token)return old;
+      return {...old,draft:mapBill(old.draft,key,bill=>({...apply(bill,old.draft),[reading]:null}))};
+    });
+    const body=new FormData();body.append('file',file);
+    try {
+      const {data}=await api.post(bl?'/bl-imports/batch/file':packingSourceEndpoint,body,{timeout:110000});
+      const source=bl ? stagedBillSource(data) : stagedPackingSource(data);
+      if(!source || (bl ? source.originalName : source.name)!==file.name || (!bl && await localFingerprint(file)!==source.sourceHash))throw Error(text('Hasil pembacaan sumber tidak dapat diverifikasi.'));
+      settle((bill,draft)=>{
+        const id=bl?source.id:source.sessionId;
+        if(draft.bills.some(other=>other.key!==key&&(bl?other.blSource?.id:other.packingSource?.sessionId)===id))return {...bill,[errorKey]:'Sumber ini sudah digunakan pada B/L lain.'};
+        if (!bl && !hasPackingDraft({packing:source.draft})) return {...bill,[errorKey]:'Tidak ada rincian yang dapat diisi dari Excel ini. File tidak dilampirkan; isian manual tetap dapat disimpan.'};
+        return {...(bl ? applyBillSource(bill,source) : applyPackingSource(bill,{...source,file})),[errorKey]:null};
+      });
+    } catch (error) {
+      settle(bill=>({...bill,[errorKey]:error.response?.data?.message||error.message||text('Sumber tidak dapat dibaca.')}));
+    }
+  };
+  const discardDraft=()=>{
+    if(!control.current.closePrompt||store.get().status.phase!=='edit'||store.get().draft.bills.some(splitPending))return;
+    store.clear();finish();
+  };
+  const dismiss=()=>{control.current.closePrompt=false;setClosePrompt(false);};
+  const receipt=status.phase==='saved'?status.receipt:null;
+  const complete=()=>{if(!receipt||store.get().status!==status)return;finish();store.clear();onManualSaved(receipt);};
+  return <>
+    <Button disabled={open} onClick={begin}>{text(buttonLabel||'Tambah pengiriman')}</Button>
+    {receipt&&!open&&<p role="status">{text('Pengiriman berhasil disimpan.')} <Link className="underline" to={manualShipmentUrl(receipt.journeyId)} onClick={()=>store.clear()}>{text('Lihat pengiriman')}</Link></p>}
+    {open&&<DetailModal actionsEnd title="Tambah pengiriman" onClose={close} actions={<>
+      <ManualShipmentSummary draft={draft}/>
+      {['recover','checking','replaying'].includes(status.phase)&&<Button type="button" variant="secondary" disabled={status.phase!=='recover'} onClick={save.recover}>{text('Periksa hasil simpan')}</Button>}
+      {save.canReplay&&<Button type="button" variant="secondary" onClick={save.replay}>{text('Kirim ulang permintaan yang sama')}</Button>}
+      {receipt ? <Button type="button" onClick={complete}>{text('Lihat pengiriman')}</Button> : <Button type="submit" form={formId} disabled={save.locked||pendingSources(draft)||closePrompt}>{t('Simpan pengiriman')}</Button>}
+    </>}>
+      <ManualShipmentFeedback status={status}/>
+      <ShipmentBatchWorkspace paper={<ManualShipmentPaper draft={draft} selected={selected}/>} source={activeBillSource(selectedRow)} owner={state.selection}>
+        {show=><>
+          <ManualShipmentEntry draft={draft} selected={selected} onChange={edit} onSelect={select} formId={formId} disabled={closePrompt||Boolean(receipt)} save={save} store={store} onFile={pick} onPreview={show}/>
+          <BatchTask resumeOnly blOnly createJourneys onSaved={onSaved} handoffDisabled={save.locked||closePrompt}/>
+        </>}
+      </ShipmentBatchWorkspace>
+      {closePrompt&&<DetailModal title="Perubahan belum disimpan" onClose={dismiss} actions={<>
+        <Button variant="secondary" onClick={dismiss}>{t('Tetap di sini')}</Button>
+        <Button variant="secondary" disabled={draft.bills.some(splitPending)} onClick={discardDraft}>{t('Buang perubahan')}</Button>
+        <Button onClick={finish}>{text('Simpan draf dan tutup')}</Button>
+      </>}><p>{text('Draf dapat dilanjutkan di tab ini. Menutup editor tidak menyimpan pengiriman.')}</p></DetailModal>}
+    </DetailModal>}
+  </>;
+}
+
+function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=false, blOnly=false, buttonLabel, resumeOnly=false, handoffDisabled=false }) {
+  const { t } = useBL(), text = useManualShipmentText(), { user } = useAuth();
   const [open, setOpen] = useState(false), [phase, setPhase] = useState('CHOOSE');
   const [rows, setRows] = useState([]), [busy, setBusy] = useState(false), [refreshing, setRefreshing] = useState(false);
   const currentRows=useRef(rows);currentRows.current=rows;
   const [error, setError] = useState(''), [review, setReview] = useState(null), [recap, setRecap] = useState(false), [restored, setRestored] = useState(false);
   const [groups,setGroups]=useState([]),[groupConfirmed,setGroupConfirmed]=useState(false);
   const [drafts,setDrafts]=useState([]),[activeDraft,setActiveDraft]=useState(null),[receipt,setReceipt]=useState(null),[refreshError,setRefreshError]=useState('');
-  const input = useRef(),autoStarted=useRef(false), storageKey = 'scmu_document_batch_' + user?.id+(createJourneys?'_new_shipments':journey?'_journey_'+journey.id+(blOnly?'_bl':''):'');
-  const committing=useRef(false),splitScope=useRef(null);
+  const input=useRef(),autoStarted=useRef(false),storageKey='scmu_document_batch_'+user?.id+(createJourneys?'_new_shipments':journey?'_journey_'+journey.id+(blOnly?'_bl':''):'');
+  const committing=useRef(false),splitScope=useRef(null),grouping=useRef(false),groupGate=useRef(null);
+  groupGate.current={open,phase,review,groups,groupConfirmed,rows};
   const [splitRow,setSplitRow]=useState(null);
   const splitBlocked=row=>Boolean(row.splitPending||row.splitLocked||row.split);
   const canSplit=row=>Boolean(row.id&&!row.saved&&!row.splitSource&&row.mimeType==='application/pdf'&&!['SAVED','REMOVED','TRASHED','ERROR','READING'].includes(row.status));
   const openSplit=row=>{
-    if(!alive.current||busy||refreshing||committing.current||splitScope.current||!canSplit(row))return;
-    const token={key:row.key,id:row.id};splitScope.current=token;
+    if(!alive.current||busy||refreshing||committing.current||splitScope.current||!canSplit(row)||!currentRows.current.includes(row))return;
+    const discard=row.reviewEdited ? {id:crypto.randomUUID(),message:text('Saya setuju membuang isian draf B/L sumber ini. Isian tidak akan disalin ke hasil pisah.')} : null;
+    const token={key:row.key,id:row.id,fields:row.fields,discard};splitScope.current=token;
     update(row.key,{reviewed:false,splitPending:true});setReview(null);setGroups([]);setGroupConfirmed(false);setReceipt(null);setRefreshError('');setSplitRow({...row,reviewed:false,splitPending:true,splitToken:token});
   };
   const closeSplit=()=>{
     const token=splitScope.current;splitScope.current=null;setSplitRow(null);
     if(token)setRows(old=>old.map(row=>row.key===token.key&&!row.splitLocked&&!row.split?{...row,splitPending:false,reviewed:false}:row));
   };
-  const splitState=(state,token)=>{
-    if(!alive.current||splitScope.current!==token||!state.locked)return;
-    const lock=row=>row.key===token.key&&row.id===token.id?{...row,splitLocked:true,reviewed:false}:row;
+  const splitState=({locked},token,definiteRejection=false)=>{
+    if(!alive.current||splitScope.current!==token||(!locked&&!definiteRejection))return;
+    const lock=row=>row.key===token.key&&row.id===token.id&&!row.split&&Boolean(row.splitLocked)!==locked?{...row,splitLocked:locked,reviewed:false}:row;
     currentRows.current=currentRows.current.map(lock);
-    setRows(old=>old.some(row=>row.key===token.key&&!row.splitLocked)?old.map(lock):old);
+    setRows(old=>old.some(row=>row.key===token.key&&row.id===token.id&&!row.split&&Boolean(row.splitLocked)!==locked)?old.map(lock):old);
   };
   const acceptSplit=(documents,expectedToken)=>{
     const token=splitScope.current;
     if(!alive.current||!token||token!==expectedToken||busy||refreshing||committing.current)throw Error('Stale split scope');
     if(!Array.isArray(documents)||documents.length<2||rows.length-1+documents.length>20)throw Error('Split exceeds queue capacity');
-    const index=rows.findIndex(row=>row.key===token.key&&row.id===token.id);
+    const index=rows.findIndex(row=>row.key===token.key&&row.id===token.id&&row.fields===token.fields);
     const ids=new Set(rows.filter((row,i)=>i!==index).map(row=>row.id));
     if(index<0||documents.some(document=>!document?.id||document.id===token.id||ids.has(document.id)||document.splitSource?.sessionId!==token.id))throw Error('Invalid split ownership');
     const children=documents.map(document=>{if(ids.has(document.id))throw Error('Duplicate split child');ids.add(document.id);return batchRow(document);});
@@ -67,9 +174,13 @@ function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=
   };
   const alive=useRef(true);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
-  const update = (key, patch) => setRows(old => old.map(row => row.key === key ? { ...row, ...patch } : row));
+  const update = (key, patch) => {
+    const apply=old=>old.map(row=>row.key===key?{...row,...patch}:row);
+    currentRows.current=apply(currentRows.current);
+    setRows(apply);
+  };
   const restoreRow=async saved=>{
-    try {const current=batchRow((await api.get('/bl-imports/batch/'+saved.id)).data);return current.status==='SAVED'?null:{...current,splitPending:Boolean(saved.splitPending||current.split),splitLocked:Boolean(saved.splitLocked||current.split),detectedDocumentType:current.documentType,...sanitizeBatchReviewDraft(saved,current),reviewed:false,restoreFailed:false};}
+    try {const data=(await api.get('/bl-imports/batch/'+encodeURIComponent(saved.id))).data;if(data?.id!==saved.id)throw Error('Unexpected staged document');const current=batchRow(data),corrections=sanitizeBatchReviewDraft(saved,current);return current.status==='SAVED'?null:{...current,splitPending:Boolean(saved.splitPending||current.split),splitLocked:Boolean(saved.splitLocked||current.split),detectedDocumentType:current.documentType,...corrections,reviewEdited:Boolean(saved.reviewEdited||JSON.stringify(corrections)!==JSON.stringify(sanitizeBatchReviewDraft({},current))),reviewed:false,restoreFailed:false};}
     catch {return {...saved,key:saved.id,status:'ERROR',reviewed:false,restoreFailed:true,error:t('Draf belum dapat dimuat. Gunakan Muat ulang draf untuk mencoba lagi.')};}
   };
   useEffect(() => {
@@ -85,18 +196,20 @@ function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=
   useEffect(() => {
     if (restored) try {const active=rows.filter(row=>row.id&&row.status!=='SAVED');const all=[...drafts,...(active.length?[{id:activeDraft,rows:active}]:[])];sessionStorage.setItem(storageKey,JSON.stringify({version:2,drafts:all.map(draft=>({...draft,rows:draft.rows.map(({localFile,targets,saved,...row})=>row)}))}));} catch { /* Browser storage is optional. */ }
   }, [rows,drafts,activeDraft,storageKey,restored]);
-  const parkDraft=()=>{const pending=rows.filter(row=>row.status!=='SAVED');if(pending.length)setDrafts(old=>[...old,{id:activeDraft||crypto.randomUUID(),rows:pending}]);setRows([]);setActiveDraft(null);setGroups([]);setGroupConfirmed(false);setReview(null);};
+  const parkDraft=()=>{const pending=currentRows.current.filter(row=>row.status!=='SAVED');if(pending.length)setDrafts(old=>[...old,{id:activeDraft||crypto.randomUUID(),rows:pending}]);setRows([]);setActiveDraft(null);setGroups([]);setGroupConfirmed(false);setReview(null);};
   const begin = () => {
+    if(open)return;
     parkDraft();setOpen(true);setPhase(journey&&!drafts.length&&!rows.length?'UPLOAD':'CHOOSE');setError('');setActiveDraft(crypto.randomUUID());
   };
   const startUpload=()=>{parkDraft();setActiveDraft(crypto.randomUUID());setPhase('UPLOAD');setError('');};
-  const resumeDraft=draft=>{parkDraft();setDrafts(old=>old.filter(item=>item.id!==draft.id));setRows(draft.rows);setActiveDraft(draft.id);setPhase('UPLOAD');setError('');};
-  const close=()=>{if(disabled)return;parkDraft();setOpen(false);};
+  const resumeDraft=draft=>{if(handoffDisabled)return;parkDraft();setOpen(true);setDrafts(old=>old.filter(item=>item.id!==draft.id));setRows(draft.rows);setActiveDraft(draft.id);setPhase('UPLOAD');setError('');};
+  const close=()=>{if(!disabled&&!committing.current){parkDraft();setOpen(false);}};
+
   const reloadDraft=async()=>{setRefreshing(true);const values=await Promise.all(rows.map(row=>row.restoreFailed?restoreRow(row):row));if(!alive.current)return;setRows(values.filter(Boolean));setRefreshing(false);};
   const reloadList=async()=>{if(!alive.current)return;setRefreshing(true);try{await onSaved?.();if(alive.current)setRefreshError('');}catch{if(alive.current)setRefreshError(t('Data sudah tersimpan, tetapi daftar belum diperbarui.'));}finally{if(alive.current)setRefreshing(false);}};
   useEffect(()=>{if(autoOpen&&restored&&!autoStarted.current){autoStarted.current=true;void begin();}},[autoOpen,restored]);
   const upload = async (files, existingKey = null) => {
-    if (!alive.current || busy || refreshing || committing.current || splitScope.current) return; setError('');
+    if (!alive.current || !restored || busy || refreshing || committing.current || splitScope.current) return; setError('');
     if ((existingKey ? 0 : files.length) + rows.length > 20) { setError(t('Maksimal 20 dokumen per antrean.')); return; }
     setBusy(true);
     for (const file of files) {
@@ -122,13 +235,16 @@ function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=
     finally { if(alive.current)setBusy(false); }
   };
   const prepareGroups=async()=>{
-    if(!alive.current||busy||refreshing||committing.current||splitScope.current)return;
-    setBusy(true);setError('');setGroupConfirmed(false);
+    const live=groupGate.current;
+    if(!alive.current||busy||refreshing||committing.current||splitScope.current||grouping.current||!live.open||live.phase!=='UPLOAD'||live.review||live.rows!==rows||!ready.length)return;
+    grouping.current=true;setBusy(true);setError('');setGroupConfirmed(false);
     try{const documents=ready.filter(r=>r.documentType==='BILL_OF_LADING').map(r=>({sessionId:r.id,fields:r.fields}));const data=documents.length?(await api.post('/bl-imports/batch/journeys/preview',{documents})).data:{groups:[]};if(!alive.current)return;setGroups(data.groups);setPhase('GROUP');}
-    catch(e){if(alive.current)setError(e.response?.data?.message||e.message);}finally{if(alive.current)setBusy(false);}
+    catch(e){if(alive.current)setError(e.response?.data?.message||e.message);}finally{grouping.current=false;if(alive.current)setBusy(false);}
   };
   const commit = async () => {
-    if(!alive.current||committing.current||busy||refreshing||splitScope.current)return;
+    const live=groupGate.current;
+    if(!alive.current||committing.current||busy||refreshing||splitScope.current||grouping.current)return;
+    if(createJourneys&&(!live.open||live.phase!=='GROUP'||!live.groupConfirmed||!groupConfirmed||live.groups!==groups||live.rows!==rows||!ready.length||!groups.every(journeyGroupValid)))return;
     committing.current=true;
     setBusy(true); setError('');
     const completed=[];
@@ -155,34 +271,32 @@ function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=
     }
     if(completed.length){
       setReceipt(batchOutcome(completed));setRows(old=>old.filter(row=>!completed.some(saved=>saved.key===row.key)));
-      if(rows.every(row=>completed.some(saved=>saved.key===row.key))){setOpen(false);setRows([]);setActiveDraft(null);setGroups([]);setGroupConfirmed(false);setReview(null);}
+      if(rows.every(row=>completed.some(saved=>saved.key===row.key))){
+        setOpen(false);
+        setRows([]);setActiveDraft(null);setGroups([]);setGroupConfirmed(false);setReview(null);
+      }
       else setPhase('UPLOAD');
       await reloadList();
     }else setPhase('UPLOAD');
     committing.current=false;setBusy(false);
   };
   const outcome = batchOutcome(rows), ready = rows.filter(row => row.reviewed && !splitBlocked(row) && !['SAVED', 'REMOVED', 'TRASHED'].includes(row.status)), disabled = busy || refreshing || Boolean(splitRow);
-  return <>
-    <Button disabled={!restored||disabled} onClick={begin}>{t(buttonLabel||(journey?'Unggah B/L dan dokumen':'Tambah pengiriman'))}</Button>
-    {receipt&&<div role="status" className="w-full text-sm space-y-2" data-batch-receipt><p>{t('Pengiriman dan dokumen berhasil disimpan.')} {receipt.saved} {t('dokumen tersimpan')}</p><div className="flex flex-wrap gap-3">{receipt.journeyIds.map((id,i)=><Link className="text-brand-500 underline" key={id} to={'/shipments/'+id+'?tab=summary'}>{t('Lihat pengiriman')} {receipt.journeyIds.length>1?i+1:''}</Link>)}{!receipt.journeyIds.length&&<Link className="text-brand-500 underline" to={journey?'/shipments/'+journey.id:'/bl-register'}>{t('Lihat pengiriman')}</Link>}</div>{refreshError&&<><p role="alert">{refreshError}</p><Button variant="secondary" disabled={refreshing} onClick={reloadList}>{t('Muat ulang daftar')}</Button></>}</div>}
-    {open && <DetailModal actionsEnd title={blOnly?'Unggah B/L':journey?'Unggah B/L dan dokumen':phase === 'CHOOSE' ? 'Tambah pengiriman' : phase==='GROUP'?'Tambah pengiriman · Pengelompokan':'Tambah pengiriman · Unggah dokumen'} onClose={close} actions={phase === 'UPLOAD' ? <>
-      {!journey&&<Button variant="secondary" disabled={disabled} onClick={() => setPhase('CHOOSE')}>{t('Kembali')}</Button>}
-      <Button disabled={disabled || !ready.length} onClick={createJourneys?prepareGroups:commit}>{t(busy ? 'Memproses…' : createJourneys?'Lanjutkan ke pengelompokan':'Simpan')}</Button>
-      {outcome.billIds.length > 0 && (!createJourneys||outcome.journeyIds.length===1) && <Button variant="secondary" disabled={disabled} onClick={() => setRecap(true)}>{t('Buat Packing List Pengiriman')}</Button>}
-    </> : phase==='GROUP'?<><Button variant="secondary" disabled={disabled} onClick={()=>setPhase('UPLOAD')}>{t('Kembali')}</Button><Button disabled={disabled||!groupConfirmed||!groups.every(journeyGroupValid)||!ready.length} onClick={commit}>{t(busy?'Memproses…':'Simpan')}</Button></>:null}>
-      {phase!=='CHOOSE'&&<ol aria-label={t('Tahapan unggah')} className="flex flex-wrap gap-x-5 gap-y-2 text-sm mb-4" data-batch-steps>{(createJourneys?['Unggah dan periksa','Pengelompokan','Simpan']:['Unggah dan periksa','Simpan']).map((step,i)=><li key={step} aria-current={(phase==='UPLOAD'?i===0:i===1)?'step':undefined} className={(phase==='UPLOAD'?i===0:i===1)?'font-semibold':'text-zinc-500'}>{i+1}. {t(step)}</li>)}</ol>}
-      {phase === 'CHOOSE' ? <div className="space-y-4" data-shipment-entry>
-        <p className="text-sm text-zinc-500">{t('Mulai dari dokumen yang diterima atau isi pengiriman secara manual. Semua hasil tersimpan di daftar Pengiriman yang sama.')}</p>
-        <div className="grid sm:grid-cols-2 gap-4">
-          <button type="button" className="card p-5 text-left border-brand-500/30 hover:bg-brand-500/5" disabled={disabled} onClick={startUpload}><span className="block font-semibold text-brand-500">{t(blOnly?'Unggah B/L':'Unggah dokumen')}</span><span className="block text-sm text-zinc-500 mt-2">{t(blOnly?'Pilih satu atau banyak B/L. Periksa hasil pembacaan sebelum menyimpan. Dokumen pendukung ditambahkan melalui bagian Dokumen.':'Pilih satu atau banyak B/L, DO, surat kuasa, atau dokumen pendukung. Periksa hasil pembacaan sebelum menyimpan.')}</span></button>
-          {onManual?<button type="button" className="card p-5 text-left hover:bg-brand-500/5" onClick={()=>{setOpen(false);onManual();}}><span className="block font-semibold text-brand-500">{t('Isi manual')}</span><span className="block text-sm text-zinc-500 mt-2">{t('Buat pengiriman meskipun dokumen belum tersedia. Dokumen dapat ditambahkan kemudian.')}</span></button>:<Link className="card p-5 hover:bg-brand-500/5" to="/bl-register/new"><span className="block font-semibold text-brand-500">{t('Isi manual')}</span></Link>}
-        </div>
-        {drafts.length>0&&<section className="border-t pt-4 space-y-3" data-batch-drafts><h3 className="font-semibold">{t('Draf belum selesai')}</h3><p className="text-sm text-zinc-500">{t('Unggah B/L memulai pekerjaan baru. Draf berikut tetap tersedia untuk dilanjutkan.')}</p>{drafts.map(draft=><div key={draft.id} className="flex flex-wrap items-center gap-3 text-sm"><span className="min-w-0 break-all flex-1">{draft.rows.length} {t('dokumen')} · {draft.rows[0]?.originalName||draft.rows[0]?.name}</span><Button variant="secondary" disabled={disabled} onClick={()=>resumeDraft(draft)}>{t('Lanjutkan draf')}</Button></div>)}</section>}
-        {refreshing && <p role="status" className="text-sm">{t('Memperbarui status lampiran…')}</p>}
-      </div> : phase==='GROUP'?<><Notice message={error}/><JourneyImportGroups groups={groups} disabled={disabled} confirmed={groupConfirmed} onConfirm={setGroupConfirmed} onChange={value=>{setGroups(value);setGroupConfirmed(false);}}/></>:<div className="space-y-4" data-document-batch>
-        <p className="text-sm text-zinc-500">{t(journey?'Pilih satu atau banyak file. B/L baru ditambahkan ke pengiriman ini; dokumen untuk B/L yang sudah ada dilampirkan pada B/L tersebut.':createJourneys?'Unggah B/L, periksa hasil pembacaan, lalu tentukan pengelompokan pengiriman sebelum menyimpan.':'Pilih satu atau banyak file. Nomor B/L baru menjadi pengiriman baru; nomor yang sudah ada digunakan untuk menambahkan dokumen ke pengiriman tersebut.')}</p><Notice message={error} />
+  const reviewable=row=>row.id&&!splitBlocked(row)&&!['SAVED','REMOVED','TRASHED','ERROR','READING'].includes(row.status);
+  const showReview=row=>{
+    const exact=currentRows.current.find(item=>item.key===row.key&&item.id===row.id);
+    if(!alive.current||disabled||!exact||!reviewable(exact))return;
+    setReview(structuredClone({...exact,localFile:undefined}));
+  };
+  const reviewPanel=review&&<Review key={JSON.stringify([review.key,review.id])} row={review} queue={rows.filter(reviewable)} onNavigate={showReview}
+    onDraft={value=>{const {localFile,...draft}=value;update(value.key,{...draft,reviewEdited:true,reviewed:false,error:''});}}
+    journey={journey} createJourneys={createJourneys} blOnly={blOnly} onClose={()=>setReview(null)}
+    onConfirm={(value,next,edited)=>{const {localFile,...reviewed}=value;update(value.key,{...reviewed,reviewEdited:Boolean(edited||reviewed.reviewEdited),reviewed:true,error:''});if(next)showReview(next);else setReview(null);}}/>;
+  const parkedDrafts=drafts.length>0&&<section className="border-t pt-4 space-y-3" data-batch-drafts><h3 className="font-semibold">{t('Draf belum selesai')}</h3><p className="text-sm text-zinc-500">{resumeOnly?text('Draf unggahan lama dibuka terpisah dan tidak digabung dengan pengiriman ini.'):t('Unggah B/L memulai pekerjaan baru. Draf berikut tetap tersedia untuk dilanjutkan.')}</p>{drafts.map(draft=><div key={draft.id} className="flex flex-wrap items-center gap-3 text-sm"><span className="min-w-0 break-all flex-1">{draft.rows.length} {t('dokumen')} · {draft.rows[0]?.originalName||draft.rows[0]?.name}</span><Button variant="secondary" disabled={disabled||handoffDisabled} onClick={()=>resumeDraft(draft)}>{resumeOnly?text('Lanjutkan draf unggahan lama'):t('Lanjutkan draf')}</Button></div>)}</section>;
+  const uploadPanel=<div className="space-y-4" data-document-batch>
+        <p className="text-sm text-zinc-500">{resumeOnly?text('Periksa dan selesaikan draf unggahan lama secara terpisah.'):t(journey?'Pilih satu atau banyak file. B/L baru ditambahkan ke pengiriman ini; dokumen untuk B/L yang sudah ada dilampirkan pada B/L tersebut.':createJourneys?'Unggah B/L, periksa hasil pembacaan, lalu tentukan pengelompokan pengiriman sebelum menyimpan.':'Pilih satu atau banyak file. Nomor B/L baru menjadi pengiriman baru; nomor yang sudah ada digunakan untuk menambahkan dokumen ke pengiriman tersebut.')}</p><Notice message={error} />
         {rows.some(row=>row.restoreFailed)&&<Button variant="secondary" disabled={disabled} onClick={reloadDraft}>{t('Muat ulang draf')}</Button>}
-        <div className="border border-dashed border-brand-500/40 rounded-xl p-4 text-sm" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!disabled) upload(Array.from(event.dataTransfer.files)); }}><input className="sr-only" tabIndex={-1} aria-label={t('Pilih dokumen')} ref={input} type="file" accept={blOnly?'.pdf,.jpg,.jpeg,.png':undefined} multiple disabled={disabled} onChange={event => upload(Array.from(event.target.files))} /><Button variant="secondary" disabled={disabled} onClick={()=>input.current?.click()}>{t(rows.length?'Tambah file':'Pilih dokumen')}</Button><span className="ml-3">{rows.length} / 20 {t('file dalam pekerjaan ini')}</span><p className="text-xs text-zinc-500 mt-2">{t(blOnly?'Maksimal 20 B/L, masing-masing 5 MB. Gunakan PDF, JPG, atau PNG. Dokumen pendukung ditambahkan melalui bagian Dokumen.':'Maksimal 20 file, masing-masing 5 MB. PDF/gambar yang didukung dibaca lokal. Format lain dapat disimpan sebagai dokumen pendukung.')}</p></div>
+        {!restored&&<p role="status" className="text-sm text-zinc-500">{text('Memuat draf unggahan…')}</p>}
+        {!resumeOnly&&<div className="border border-dashed border-brand-500/40 rounded-xl p-4 text-sm" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!disabled&&restored) upload(Array.from(event.dataTransfer.files)); }}><input className="sr-only" tabIndex={-1} aria-label={t('Pilih dokumen')} ref={input} type="file" accept={blOnly?'.pdf,.jpg,.jpeg,.png':undefined} multiple disabled={disabled||!restored} onChange={event => upload(Array.from(event.target.files))} /><Button variant="secondary" disabled={disabled||!restored} onClick={()=>input.current?.click()}>{t(rows.length?'Tambah file':'Pilih dokumen')}</Button><span className="ml-3">{rows.length} / 20 {t('file dalam pekerjaan ini')}</span><p className="text-xs text-zinc-500 mt-2">{t(blOnly?'Maksimal 20 B/L, masing-masing 5 MB. Gunakan PDF, JPG, atau PNG. Dokumen pendukung ditambahkan melalui bagian Dokumen.':'Maksimal 20 file, masing-masing 5 MB. PDF/gambar yang didukung dibaca lokal. Format lain dapat disimpan sebagai dokumen pendukung.')}</p></div>}
         {rows.length>0&&<div role="status" className="text-sm" data-batch-progress>{rows.length-ready.length} {t('dokumen perlu diperiksa')} · {ready.length} {t('siap disimpan')}<p className="text-xs text-zinc-500 mt-1">{t('Koreksi yang sudah dikonfirmasi disimpan sebagai draf di tab ini. Setelah memuat ulang, periksa kembali sebelum menyimpan.')}</p></div>}
         {(outcome.saved > 0 || outcome.removed > 0 || outcome.trashed > 0) && <div role="status" className="rounded-xl border border-brand-500/25 bg-brand-500/5 p-4 space-y-2" data-batch-outcome>
           <p className="font-medium">{createJourneys&&<>{outcome.journeyIds.length} {t('Pengiriman')} · </>}{outcome.created} {t(journey||createJourneys?'B/L baru':'pengiriman baru')} · {outcome.attached} {t(journey||createJourneys?'B/L dilengkapi':'pengiriman dilengkapi')} · {outcome.saved} {t('dokumen tersimpan')}</p>
@@ -191,20 +305,39 @@ function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=
           {outcome.trashed > 0 && <p className="text-sm text-amber-500">{outcome.trashed} {t('unggahan lama terhubung ke pengiriman di Sampah. Unggah kembali file untuk membuat pengiriman baru.')} <Link className="underline" to="/bl-register/trash">{t('Buka Sampah')}</Link></p>}
           <div className="flex flex-wrap gap-3"><Link className="text-brand-500 text-sm" to="/bl-register" onClick={() => setOpen(false)}>{t('Buka daftar pengiriman')}</Link>{createJourneys?outcome.journeyIds.map((id,i)=><Link key={id} className="text-brand-500 text-sm" to={'/shipments/'+id+'?tab=summary'} onClick={()=>setOpen(false)}>{t('Buka pengiriman')} {i+1} →</Link>):outcome.billIds.map(id => <Link key={id} className="text-brand-500 text-sm" to={'/bl-register/' + id}>{t('Buka pengiriman')} →</Link>)}</div>
         </div>}
-        <DataTable mobileCards pagination={false} rows={rows} empty="Belum ada dokumen dipilih." actionPlacement="row" columns={[
+        <div><DataTable mobileCards pagination={false} rows={rows} empty="Belum ada dokumen dipilih." actionPlacement="row" columns={[
           { key: 'name', label: 'File dokumen', primary: true, render: row => <span className="break-all">{row.originalName || row.name}</span> },
           { key: 'documentType', label: 'Jenis / Referensi', render: row => <><p>{t(types[row.documentType] || (row.status === 'READING' ? 'Membaca dokumen…' : '—'))}</p><p className="text-xs text-zinc-500 break-all">{row.documentType === 'BILL_OF_LADING' ? row.fields?.billNumber : row.references}</p></> },
           { key: 'status', label: 'Status', render: row => <div className="space-y-1"><span>{t(row.status === 'TRASHED' ? 'Pengiriman di Sampah' : row.status === 'REMOVED' ? 'Lampiran telah dihapus' : row.status === 'SAVED' ? 'Tersimpan' : row.status === 'READING' ? 'Membaca dokumen…' : row.status === 'ERROR' ? 'Gagal dibaca' : row.reviewed ? 'Siap disimpan' : 'Perlu diperiksa')}</span>{row.reviewed && row.status === 'READY' && row.documentType === 'BILL_OF_LADING' && <p className="text-xs text-zinc-500">{t(row.action === 'ATTACH' ? 'Menambahkan file ke pengiriman yang sudah ada' : createJourneys?'B/L baru; periksa pengelompokan sebelum menyimpan.':'Membuat pengiriman baru')}</p>}{row.error && <p role="alert" className="text-xs text-red-500">{row.error}</p>}{row.status === 'REMOVED' && <p className="text-xs text-amber-500">{t('Unggah ulang file bila masih diperlukan. Data pengiriman tetap tersedia.')}</p>}{!row.reviewed && row.status === 'READY' && row.targets?.some(target => target.bills.length) && <p className="text-xs text-brand-500">{t('Pengiriman sudah tersedia. File akan ditambahkan setelah diperiksa.')}</p>}</div> },
           { key: 'actions', label: 'Tindakan', items: [
-            { key: 'review', label: 'Periksa', disabled: row => disabled || splitBlocked(row) || !row.id || ['SAVED', 'REMOVED', 'TRASHED', 'ERROR', 'READING'].includes(row.status), onClick: row => {if(alive.current&&!disabled&&!splitBlocked(row))setReview(structuredClone({ ...row, localFile: undefined }));} },
+            { key: 'review', label: 'Periksa', disabled: row => disabled || !reviewable(row), onClick: showReview },
             { key: 'split', label: 'Pisahkan PDF per B/L', hidden: row => !canSplit(row), disabled: row => disabled || !canSplit(row) || rows.length >= 20, onClick: openSplit },
             { key: 'retry', hidden: row => !['ERROR','REMOVED','TRASHED'].includes(row.status), label: row => ['REMOVED','TRASHED'].includes(row?.status) ? 'Unggah ulang' : 'Ulangi pembacaan', disabled: row => disabled || !row.localFile, onClick: row => upload([row.localFile], row.key) },
             { key: 'remove', label: 'Keluarkan dari antrean', disabled: row => disabled || splitBlocked(row), onClick: remove },
           ] },
-        ]} />
+        ]}/></div>
+      </div>;
+  return <>
+    {resumeOnly ? !open&&parkedDrafts : <Button disabled={open||!restored||disabled} onClick={begin}>{t(buttonLabel||(journey?'Unggah B/L dan dokumen':'Tambah pengiriman'))}</Button>}
+    {receipt&&<div role="status" className="w-full text-sm space-y-2" data-batch-receipt><p>{t('Pengiriman dan dokumen berhasil disimpan.')} {receipt.saved} {t('dokumen tersimpan')}</p><div className="flex flex-wrap gap-3">{receipt.journeyIds.map((id,i)=><Link className="text-brand-500 underline" key={id} to={'/shipments/'+id+'?tab=summary'}>{t('Lihat pengiriman')} {receipt.journeyIds.length>1?i+1:''}</Link>)}{!receipt.journeyIds.length&&<Link className="text-brand-500 underline" to={journey?'/shipments/'+journey.id:'/bl-register'}>{t('Lihat pengiriman')}</Link>}</div>{refreshError&&<><p role="alert">{refreshError}</p><Button variant="secondary" disabled={refreshing} onClick={reloadList}>{t('Muat ulang daftar')}</Button></>}</div>}
+    {open && <DetailModal actionsEnd title={resumeOnly?text('Draf unggahan lama'):blOnly?'Unggah B/L':journey?'Unggah B/L dan dokumen':phase === 'CHOOSE' ? 'Tambah pengiriman' : phase==='GROUP'?'Tambah pengiriman · Pengelompokan':'Tambah pengiriman · Unggah dokumen'} onClose={close} actions={phase === 'UPLOAD' ? <>
+      {!journey&&!resumeOnly&&<Button variant="secondary" disabled={disabled} onClick={() => setPhase('CHOOSE')}>{t('Kembali')}</Button>}
+      <Button disabled={disabled || !ready.length} onClick={createJourneys?prepareGroups:commit}>{t(busy ? 'Memproses…' : createJourneys?'Lanjutkan ke pengelompokan':'Simpan')}</Button>
+      {outcome.billIds.length > 0 && (!createJourneys||outcome.journeyIds.length===1) && <Button variant="secondary" disabled={disabled} onClick={() => setRecap(true)}>{t('Buat Packing List Pengiriman')}</Button>}
+    </> : phase==='GROUP'?<><Button variant="secondary" disabled={disabled} onClick={()=>setPhase('UPLOAD')}>{t('Kembali')}</Button><Button disabled={disabled||!groupConfirmed||!groups.every(journeyGroupValid)||!ready.length} onClick={commit}>{t(busy?'Memproses…':'Simpan')}</Button></>:null}>
+      {phase!=='CHOOSE'&&<ol aria-label={t('Tahapan unggah')} className="flex flex-wrap gap-x-5 gap-y-2 text-sm mb-4" data-batch-steps>{(createJourneys?['Unggah dan periksa','Pengelompokan','Simpan']:['Unggah dan periksa','Simpan']).map((step,i)=><li key={step} aria-current={(phase==='UPLOAD'?i===0:i===1)?'step':undefined} className={(phase==='UPLOAD'?i===0:i===1)?'font-semibold':'text-zinc-500'}>{i+1}. {t(step)}</li>)}</ol>}
+      {phase==='GROUP'&&<><Notice message={error}/><JourneyImportGroups groups={groups} disabled={disabled} confirmed={groupConfirmed} onConfirm={setGroupConfirmed} onChange={value=>{setGroups(value);setGroupConfirmed(false);}}/></>}
+      {phase==='UPLOAD'?uploadPanel:phase==='CHOOSE'&&<div className="space-y-4" data-shipment-entry>
+        <p className="text-sm text-zinc-500">{t('Mulai dari dokumen yang diterima atau isi pengiriman secara manual. Semua hasil tersimpan di daftar Pengiriman yang sama.')}</p>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <button type="button" className="card p-5 text-left border-brand-500/30 hover:bg-brand-500/5" disabled={disabled} onClick={startUpload}><span className="block font-semibold text-brand-500">{t(blOnly?'Unggah B/L':'Unggah dokumen')}</span><span className="block text-sm text-zinc-500 mt-2">{t(blOnly?'Pilih satu atau banyak B/L. Periksa hasil pembacaan sebelum menyimpan. Dokumen pendukung ditambahkan melalui bagian Dokumen.':'Pilih satu atau banyak B/L, DO, surat kuasa, atau dokumen pendukung. Periksa hasil pembacaan sebelum menyimpan.')}</span></button>
+          {onManual?<button type="button" className="card p-5 text-left hover:bg-brand-500/5" onClick={()=>{setOpen(false);onManual();}}><span className="block font-semibold text-brand-500">{t('Isi manual')}</span><span className="block text-sm text-zinc-500 mt-2">{t('Buat pengiriman meskipun dokumen belum tersedia. Dokumen dapat ditambahkan kemudian.')}</span></button>:<Link className="card p-5 hover:bg-brand-500/5" to="/bl-register/new"><span className="block font-semibold text-brand-500">{t('Isi manual')}</span></Link>}
+        </div>
+        {parkedDrafts}
+        {refreshing && <p role="status" className="text-sm">{t('Memperbarui status lampiran…')}</p>}
       </div>}
-      {review && <Review key={review.key} row={review} queue={rows.filter(row=>row.id&&!splitBlocked(row)&&!['SAVED','REMOVED','TRASHED','ERROR','READING'].includes(row.status))} onNavigate={row=>setReview(structuredClone({...row,localFile:undefined}))} onDraft={value=>{const {localFile,...draft}=value;update(value.key,{...draft,reviewed:false,error:''});}} journey={journey} createJourneys={createJourneys} blOnly={blOnly} onClose={() => setReview(null)} onConfirm={(value,next) => { const {localFile,...reviewed}=value;update(value.key, { ...reviewed, reviewed: true, error: '' }); setReview(next?structuredClone({...next,localFile:undefined}):null); }} />}
-      {splitRow&&<DetailModal title="Pisahkan PDF per B/L" onClose={closeSplit}><BLPageSplit row={splitRow} onSplit={documents=>acceptSplit(documents,splitRow.splitToken)} onStateChange={state=>splitState(state,splitRow.splitToken)} disabled={busy||refreshing||committing.current} remainingSlots={20-rows.length+1}/></DetailModal>}
+      {reviewPanel}
+      {splitRow&&<DetailModal title="Pisahkan PDF per B/L" onClose={closeSplit}><BLPageSplit row={splitRow} discard={splitRow.splitToken.discard} canReplace={()=>splitScope.current===splitRow.splitToken&&currentRows.current.some(row=>row.key===splitRow.key&&row.id===splitRow.id&&row.fields===splitRow.splitToken.fields)} onSplit={documents=>acceptSplit(documents,splitRow.splitToken)} onStateChange={state=>splitState(state,splitRow.splitToken)} onRejected={()=>splitState({locked:false},splitRow.splitToken,true)} disabled={busy||refreshing||committing.current} remainingSlots={20-rows.length+1}/></DetailModal>}
       {recap && <VoyagePacking initialIds={journey?[...new Set([...journey.bills.filter(b=>!b.archived&&b.billNumber).map(b=>b.id),...outcome.billIds])]:outcome.billIds} onClose={() => setRecap(false)} onSaved={onSaved} />}
     </DetailModal>}
   </>;
@@ -217,19 +350,20 @@ function Review({ row, queue, onNavigate, onDraft, journey, createJourneys, blOn
   const lifetime=useRef({active:true,revision:0,confirmed:false,pending:null});
   const guard=lifetime.current,revision=guard.revision;
   const current=()=>guard.active&&guard.revision===revision;
-  useEffect(()=>()=>{guard.active=false;guard.pending=null;guard.confirmed=false;},[]);
+  useLayoutEffect(()=>{guard.active=true;return()=>{guard.active=false;guard.pending=null;guard.confirmed=false;};},[guard]);
   const invalidate=()=>{guard.active=false;guard.pending=null;guard.confirmed=false;};
   const dismissPending=()=>{if(!current())return;guard.pending=null;setPending(null);};
-  const navigate=target=>{
+  const navigate=(target,after)=>{
     if(!current()||target?.key===row.key)return;
-    if(dirty){const request={target};guard.pending=request;setPending(request);return;}
-    invalidate();if(target)onNavigate(target);else onClose();
+    if(guard.pending)return;
+    if(dirty){const request={target,after};guard.pending=request;setPending(request);return;}
+    invalidate();if(target)onNavigate(target);else {onClose();after?.();}
   };
   const leave=save=>{
     if(!current()||!pending||guard.pending!==pending)return;
     const target=pending.target;invalidate();setPending(null);
     if(save)onDraft(value);
-    if(target)onNavigate(target);else onClose();
+    if(target)onNavigate(target);else {onClose();pending.after?.();}
   };
   const [typeConfirmed,setTypeConfirmed]=useState(false);
   const unrecognizedBL=blOnly&&value.detectedDocumentType!=='BILL_OF_LADING';
@@ -251,8 +385,9 @@ function Review({ row, queue, onNavigate, onDraft, journey, createJourneys, blOn
   const blocked = isBL ? ['AMBIGUOUS', 'READ_ONLY'].includes(resolution.kind) : lookup.targets.some(target => target.bills.length > 1 || target.bills.some(bill => bill.readOnly || bill.archivedAt));
   const wrongJourney=attach&&journey&&resolution.bill.journeyId!==journey.id;
   const valid = (!unrecognizedBL||typeConfirmed) && !wrongJourney && (!blOnly||isBL) && value.documentType !== 'UNKNOWN' && (isBL ? value.fields.billNumber?.trim() : value.references.trim()) && (value.documentType !== 'DELIVERY_ORDER' || value.documentNumber && value.documentDate) && !checking && !lookup.error && !blocked;
-  const mark=next=>{if(!current()||guard.pending||!guard.confirmed||!confirmed||!valid)return;invalidate();onConfirm({ ...value, targets: lookup.targets, action: attach ? 'ATTACH' : 'CREATE' },next);};
-  return <DetailModal title="Periksa dokumen unggahan" onClose={()=>navigate(null)} actions={<><Button variant="secondary" disabled={!confirmed || !valid} onClick={()=>mark()}>{t('Tandai sudah diperiksa')}</Button><Button disabled={!confirmed || !valid || index>=queue.length-1} onClick={()=>mark(queue[index+1])}>{t('Tandai & Berikutnya')}</Button></>}>
+  const mark=next=>{if(!current()||guard.pending||!guard.confirmed||!confirmed||!valid)return;invalidate();onConfirm({ ...value, targets: lookup.targets, action: attach ? 'ATTACH' : 'CREATE' },next,dirty);};
+  const actions=<><Button variant="secondary" disabled={!confirmed || !valid} onClick={()=>mark()}>{t('Tandai sudah diperiksa')}</Button><Button disabled={!confirmed || !valid || index>=queue.length-1} onClick={()=>mark(queue[index+1])}>{t('Tandai & Berikutnya')}</Button></>;
+  const content=<>
     <div className="flex flex-wrap items-end gap-3 mb-4" data-review-navigation>
       <label className="block text-sm min-w-0 flex-1">{t('Antrean dokumen')}<select className="input-field" aria-label={t('Antrean dokumen')} value={row.key} onChange={event=>navigate(queue.find(item=>item.key===event.target.value))}>{queue.map(item=><option key={item.key} value={item.key}>{item.fields?.billNumber||'—'} · {item.originalName||item.name} · {t(item.reviewed?'Siap disimpan':'Perlu diperiksa')}</option>)}</select></label>
       <Button variant="secondary" disabled={index<=0} onClick={()=>navigate(queue[index-1])}>{t('Sebelumnya')}</Button>
@@ -292,5 +427,6 @@ function Review({ row, queue, onNavigate, onDraft, journey, createJourneys, blOn
       </section>
     </div>
     {pending&&<DetailModal title="Perubahan belum disimpan" onClose={dismissPending} actions={<><Button variant="secondary" onClick={dismissPending}>{t('Tetap di sini')}</Button><Button variant="secondary" onClick={()=>leave(false)}>{t('Buang perubahan')}</Button><Button onClick={()=>leave(true)}>{t('Simpan draf lokal')}</Button></>}><p className="text-sm">{t('Simpan koreksi sebagai draf di tab ini sebelum berpindah? Dokumen belum disimpan ke pengiriman.')}</p></DetailModal>}
-  </DetailModal>;
+  </>;
+  return <DetailModal title="Periksa dokumen unggahan" onClose={()=>navigate(null)} actions={actions}>{content}</DetailModal>;
 }

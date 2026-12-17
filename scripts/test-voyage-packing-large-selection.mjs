@@ -29,7 +29,8 @@ try{
  await act(async()=>button('Ubah rincian').props.onClick());assert.equal(stage(),'EDIT');
  await act(async()=>button('Pratinjau rekap').props.onClick());
  const configured=requests.filter(r=>r.method==='POST').at(-1).body;assert.equal(configured.config.records.length,41);assert.equal(configured.config.rows.length,41);assert.deepEqual(configured.selection,selection);
- await act(async()=>mounted.root.findByProps({'aria-label':'Saya telah memeriksa pilihan B/L, periode voyage, dan isi cetakan.'}).props.onChange({target:{checked:true}}));
+ assert(!mounted.root.findAllByType('input').some(n=>n.props.type==='checkbox'),'No separate confirmation for complete output');
+ assert.equal(configured.allowDraft,true);
  // Keep a committed download error after the save boundary, avoiding a synthetic DOM download.
  const oldCreate=URL.createObjectURL;URL.createObjectURL=()=>{throw new Error('fixture download omitted');};
  try{await act(async()=>button('Unduh Excel').props.onClick());}finally{URL.createObjectURL=oldCreate;}
@@ -83,8 +84,8 @@ try{
   return successPost(url,body);
  };
  await act(async()=>{mounted=create(React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,null,React.createElement(Manager,{initialIds:bills.map(b=>b.id),onClose(){}}))));});
- const confirm=async()=>act(async()=>mounted.root.findByProps({'aria-label':'Saya telah memeriksa pilihan B/L, periode voyage, dan isi cetakan.'}).props.onChange({target:{checked:true}}));
- await confirm();currentVersion=2;await act(async()=>button('Unduh Excel').props.onClick());
+ const staleClick=button('Unduh Excel').props.onClick;
+ currentVersion=2;await act(async()=>staleClick());
  assert.equal(publications,1);assert(button('Unduh Excel').props.disabled);
  assert(JSON.stringify(mounted.toJSON()).includes('Data berubah. Muat ulang B/L.'));
  const beforeReload=requests.length;await act(async()=>button('Muat ulang dan tinjau').props.onClick());
@@ -93,8 +94,9 @@ try{
  assert(requests.slice(beforeReload).every(r=>r.method==='GET'||r.url.endsWith('/preview')));
  assert.deepEqual(requests.at(-1).body.selection,bills.map(b=>({id:b.id,version:2})));
  assert.equal(requests.at(-1).body.config.records.length,41);assert.equal(requests.at(-1).body.config.rows.length,41);
- assert.equal(stage(),'PREVIEW');assert(button('Unduh Excel').props.disabled,'Every refreshed source requires fresh review consent');
- console.log('PASS stale 41 B/L publication locks save, reloads every source and requires fresh confirmation');
+ assert.equal(stage(),'PREVIEW');assert(!button('Unduh Excel').props.disabled,'Refreshed output is available without a separate checkbox');
+ await act(async()=>staleClick());assert.equal(publications,1,'Old output handler cannot publish the refreshed selection');
+ console.log('PASS stale 41 B/L publication locks output, reloads every source and invalidates the stale click');
 }finally{
  if(mounted)await act(async()=>mounted.unmount());await server.close();await rm(cacheDir,{recursive:true,force:true});ReactDOM.createPortal=portal;delete globalThis.window;delete globalThis.document;delete globalThis.localStorage;
 }

@@ -18,7 +18,7 @@ test('41 B/L preview -> full config -> save -> fresh snapshot retains every sour
  assert.deepEqual(reviewed.selection,f.body.selection);assert.equal(reviewed.records.length,41);assert.equal(reviewed.containerCount,41);
  assert.equal(reviewed.records[0].rows[0].sourceType,'PARTNER_PL');assert.equal(reviewed.records[0].rows[0].quantity,7);assert.equal(reviewed.records[1].rows[0].description,'Explicit manual cargo');assert.equal(reviewed.records[2].rows[0].sourceType,'BL_MANUAL');assert(!JSON.stringify(reviewed.groups).includes('UNREVIEWED'));
  assert.deepEqual(reviewed.groups.flatMap(g=>g.rows.map(r=>[r.billId,r.billNumber,r.key])),f.bills.map((b,i)=>[b.id,b.billNumber,i===0?b.id+':PL:0':b.id+':'+b.containers[0].number]));
- const saved=await service.save(f.tx,{id:'admin'},{selection:reviewed.selection,confirmed:true,fingerprint:reviewed.fingerprint},{filename:'large.xlsx'},reviewed);
+ const saved=await service.save(f.tx,{id:'admin'},{selection:reviewed.selection,config,confirmed:true,fingerprint:reviewed.fingerprint},{filename:'large.xlsx'},reviewed);
  for(const bill of f.bills){const file=bill.files.find(v=>v.filename==='large.xlsx');assert(file,bill.id);assert.deepEqual(await service.savedSnapshot(f.tx,bill.id,file.id),saved);}
  assert.equal(f.logs.length,41);assert.deepEqual(f.journey.data.voyagePacking.billIds,f.bills.map(b=>b.id));assert.equal(service.outputStatus(f.journey).outputStatus,'SAVED');
  const fresh=(await service.read(f.tx,{selection:f.bills.map(b=>({id:b.id,version:b.version})),config:service.configOf(saved)})).data;
@@ -32,12 +32,20 @@ test('501 B/L rejects the entire selection with the actual 500 B/L ceiling befor
  await assert.rejects(service.read(f.tx,f.body),e=>e.status===422&&/500 B\/L/.test(e.message));
  assert.equal(reads,0);assert.deepEqual(f.writes,[]);
 });
-test('41 attachment-free legacy voyage B/L retain nullable cargo through save and fresh read',async()=>{
+test('41 attachment-free legacy voyage B/L retain nullable cargo in history, not new publication',async()=>{
  const f=fixture();delete f.bills[0].registerData.partnerPackingDocument;f.bills[0].files=[];
  for(const bill of f.bills){bill.packages=null;delete bill.registerData.register;}
  const initial=(await service.read(f.tx,f.body)).data;assert.equal(initial.draft,false);assert.equal(initial.containerCount,41);
  assert(initial.records.every(r=>r.rows.length===1&&r.rows[0].quantity===null&&r.rows[0].unit===null));
- const saved=await service.save(f.tx,{id:'admin'},{selection:initial.selection,confirmed:true,fingerprint:initial.fingerprint},{filename:'legacy-null.xlsx'},initial);
+ const saved=JSON.parse(JSON.stringify({...initial,generatedAt:'2026-11-01T00:00:00.000Z'}));
+ for(const bill of f.bills){
+  const fileId='historic-'+bill.id;
+  bill.files.push({id:fileId,filename:'legacy-null.xlsx',category:service.CATEGORY});
+  f.logs.push({metadata:{seaBillId:bill.id,fileId,snapshot:saved}});
+ }
+ await assert.rejects(service.save(f.tx,{id:'admin'},{selection:initial.selection,confirmed:true,fingerprint:initial.fingerprint},{filename:'never.xlsx'},initial),error=>error.status===409&&/draf.*jumlah/.test(error.message));
+ for(const bill of f.bills)assert.deepEqual(await service.savedSnapshot(f.tx,bill.id,'historic-'+bill.id),saved);
+ assert.deepEqual(f.writes,[]);
  const fresh=(await service.read(f.tx,{selection:f.bills.map(b=>({id:b.id,version:b.version})),config:service.configOf(saved)})).data;
  assert.deepEqual(fresh.records.map(r=>r.rows),initial.records.map(r=>r.rows));assert.equal(f.logs.length,41);
 });

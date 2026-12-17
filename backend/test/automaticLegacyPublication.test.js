@@ -36,8 +36,8 @@ function invoke(router,path,req,res={},method='post'){
 
 test('mounted legacy router preview, draft and issuance handlers deny automatic metadata before rendering or disk writes',async()=>{
  const paths={internalPacking:['/:id/internal-packing/preview','/:id/internal-packing/draft.xlsx','/:id/internal-packing'],packingRecap:['/packing-recaps/preview','/packing-recaps'],registerPackingHeader:['/packing-headers/preview','/packing-headers']};
- for(const name of Object.keys(paths))for(const target of ['bill','sibling'])for(const key of ['partnerPackingAuto','partnerPackingDocument']){
-  const f=fixture();f[target].registerData[key]=structuredClone(key==='partnerPackingAuto'?automatic:documentOnly);
+ for(const name of Object.keys(paths))for(const target of ['bill','sibling'])for(const key of ['partnerPackingAuto','partnerPackingDocument','packingEditor']){
+  const f=fixture();f[target].registerData[key]=structuredClone(key==='partnerPackingAuto'?automatic:key==='partnerPackingDocument'?documentOnly:null);
   const jpt=require('../src/services/jpt'),dependencies={'express':require('express'),'node:fs/promises':{writeFile:()=>assert.fail('Disk write on denied publication')},'node:crypto':require('node:crypto'),'../prisma':f.tx,'../services/jpt':{...jpt,transaction:()=>assert.fail('Denied initial preview must not start save transaction')},'../services/jobFiles':{filePath:()=>assert.fail('Denied publication must not resolve output path')}};
   dependencies['../services/'+name]={internalPacking:packing,packingRecap:recap,registerPackingHeader:header}[name];
   const router=loadRouter(name,dependencies);
@@ -49,6 +49,13 @@ const denied=error=>error.status===409&&/PL gabungan.*voyage/i.test(error.messag
 const automatic={status:'MATCHED',basisHash:'synthetic-basis',sourceHash:'synthetic-source',sourceFileId:'partner'};
 const documentOnly={status:'READY',sourceFileId:'partner',sourceHash:'synthetic-source',detailsHash:'synthetic-details',issues:[],groups:[],containers:[],sourceHeader:{},headings:[],parser:'SOURCE_ONLY_FIXTURE'};
 const sourceOnlyDenied=error=>denied(error)&&/PL B\/L/.test(error.message)&&/PL kapal/.test(error.message);
+
+test('explicit BILL recap stays B/L-local while VOYAGE and historical unscoped output stay read-only',async()=>{
+ const category='INTERNAL_PACKING_RECAP',bill={id:'A',jobId:'job-A',journeyId:'j',billNumber:'BL-A',files:['BILL','VOYAGE','legacy'].map(id=>({id,category,filename:id+'.xlsx'}))};
+ const logs=bill.files.map(({id})=>({metadata:{seaBillId:bill.id,fileId:id,snapshot:{kind:'VOYAGE_PACKING',...(id==='legacy'?{}:{documentScope:id})}}}));
+ const result=await require('../src/services/documentScope').annotate({activityLog:{findMany:async()=>logs}},bill);
+ assert.deepEqual(result.files.map(f=>[f.id,f.scope.type,f.readOnly]),[['BILL','BL',false],['VOYAGE','VOYAGE',true],['legacy','VOYAGE',true]]);
+});
 
 test('document-only metadata denies all legacy publication helpers without an old automatic marker',async()=>{
  for(const metadata of [documentOnly,{...documentOnly,status:'PARTIAL'},{...documentOnly,status:'UNREADABLE'},{},null,false,'malformed']){

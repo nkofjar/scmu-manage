@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {homedir} from 'node:os';
+import path from 'node:path';
 const require=createRequire(new URL('../frontend/package.json',import.meta.url));
 const React=require('react'),{create,act}=require('react-test-renderer'),{MemoryRouter}=require('react-router-dom'),{createServer}=require('vite');
 const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal;ReactDOM.createPortal=c=>c;
 globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener(){},removeEventListener(){},createElement:()=>({click(){}})};
 globalThis.localStorage={getItem:()=>null,setItem(){}};globalThis.window={localStorage,location:{href:'http://localhost'},addEventListener(){},removeEventListener(){}};
-const server=await createServer({envFile:false,root:fileURLToPath(new URL('../frontend',import.meta.url)),server:{middlewareMode:true,hmr:false},appType:'custom'});let mounted;
+const cacheDir=await mkdtemp(path.join(homedir(),'AppData/Local/hermes/cache/scratch/unified-voyage-packing-'));
+const api={};globalThis.__unifiedVoyagePackingAPI=api;
+const server=await createServer({configFile:false,envFile:false,cacheDir,root:fileURLToPath(new URL('../frontend',import.meta.url)),esbuild:{jsx:'automatic'},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom',plugins:[{name:'unified-voyage-packing-api',enforce:'pre',resolveId(source){if(/(?:^|\/)api\/client(?:\.js)?$/.test(source.replaceAll('\\','/')))return '\0unified-voyage-packing-api';},load(id){if(id==='\0unified-voyage-packing-api')return 'export default globalThis.__unifiedVoyagePackingAPI;';}}]});let mounted;
 try{
  const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
  const {default:Manager}=await server.ssrLoadModule('/src/pages/BL/VoyagePacking.jsx');
- const {default:api}=await server.ssrLoadModule('/src/api/client.js');
+
  const bill={id:'a',version:3,billNumber:'BL-A',containers:[{number:'C1'},{number:'C2'}]};
  const requests=[];let saves=0,refreshes=0;
  const result=body=>{const rows=[{key:'a:C1',number:'C1',seal:'S1',description:'Beras',quantity:null,unit:null,sourceType:'BL_MANUAL',sources:[]},{key:'a:C2',number:'C2',seal:'S2',description:'Campuran',quantity:5,unit:'KOLI',sourceType:'PARTNER_PL',sources:[{id:'p',name:'PL-asli.xlsx'}],recipients:[{name:'TOKO A',quantity:5,unit:'KOLI',notes:'Ambil sendiri'}]}].map(row=>({...row,...body.config?.rows?.find(r=>r.key===row.key)}));return {documentScope:body.outputScope,number:'RPL',title:'PACKING LIST SCMU',vesselName:'SHIP',voyageNumber:'1',containerCount:2,selection:[{id:'a',version:3}],records:[{billId:'a',billNumber:'BL-A',rows}],groups:[{key:'a',billNumbers:['BL-A'],rows}],warnings:['Konflik segel sumber.'],fingerprint:'fp'};};
@@ -40,9 +45,9 @@ try{
  const previewTable=mounted.root.findAllByType('td').map(text);assert(previewTable.includes(''),'Missing package quantity stays blank in preview');
  assert(!previewTable.some(s=>/belum dicatat|belum diketahui/.test(s)),'No missing-data placeholders in preview cells');
  assert(mounted.root.findAll(n=>n.props['data-packing-recipients']!==undefined).length,'Recipient detail remains visible during review');
- assert(button('Unduh Excel').props.disabled,'Review confirmation required');
- await act(async()=>mounted.root.findAllByType('input').find(n=>n.props.type==='checkbox').props.onChange({target:{checked:true}}));
- await click('Unduh Excel');assert.equal(saves,1);
+ assert(!mounted.root.findAllByType('input').some(n=>n.props.type==='checkbox'),'No separate output confirmation');
+ assert(requests.filter(r=>r.url.endsWith('/preview')).every(r=>r.body.allowDraft===true),'Source and config previews opt into drafts');
+ await click('Unduh Excel');assert.equal(saves,1);assert.equal(requests.at(-1).body.confirmed,true);
  assert.equal(mounted.root.findByProps({'data-voyage-packing':true}).props['data-stage'],'RESULT','Commit survives parent refresh failure');
  await click('Unduh Excel');assert.equal(saves,1,'Downloading committed result never republishes');
  console.log('PASS unified voyage source choices, recipient provenance, confirmation and committed result recovery');
@@ -63,17 +68,17 @@ try{
  const edit=async(label,value)=>act(async()=>mounted.root.findByProps({'aria-label':label}).props.onChange({target:{value}}));
  await edit('Catatan rekap','Keep my local notes');await edit('Uraian cetak C1','Local cargo');
  await click('Pratinjau rekap');
- const confirm=async()=>act(async()=>mounted.root.findAllByType('input').find(n=>n.props.type==='checkbox').props.onChange({target:{checked:true}}));
- await confirm();version=4;await click('Unduh Excel');
- assert.equal(publications,1,'Only the explicitly confirmed publication was attempted');
- assert(button('Unduh Excel').props.disabled,'409 invalidates confirmation and blocks stale publication');
+ version=4;await click('Unduh Excel');
+ assert.equal(publications,1,'Only the clicked publication was attempted');
+ assert(button('Unduh Excel').props.disabled,'409 blocks stale publication');
  assert(button('Muat ulang dan tinjau'),'409 offers explicit read-only reload/rebase recovery');
  const beforeRecovery=recoveryRequests.length;await click('Muat ulang dan tinjau');
  assert(recoveryRequests.slice(beforeRecovery).some(r=>r.method==='GET'&&r.url==='/bl-register/a'),'Recovery reloads authoritative selected B/L versions');
  assert.equal(publications,1,'Recovery never retries publication');
  assert(recoveryRequests.slice(beforeRecovery).every(r=>r.method==='GET'||r.url.endsWith('/preview')),'Recovery performs only GET and read-only preview POST');
  assert.equal(mounted.root.findByProps({'data-voyage-packing':true}).props['data-stage'],'PREVIEW');
- assert(button('Unduh Excel').props.disabled,'Fresh preview requires explicit reconfirmation');
+ assert(!button('Unduh Excel').props.disabled,'Fresh preview is ready for a new click');
+ assert(recoveryRequests.filter(r=>r.url.endsWith('/preview')).every(r=>r.body.allowDraft===true),'Reload and rebase previews opt into drafts');
  assert.equal(recoveryRequests.at(-1).body.selection[0].version,4);
  assert.equal(recoveryRequests.at(-1).body.config.notes,'Keep my local notes','Recovery preserves valid header edits');
  assert.equal(recoveryRequests.at(-1).body.config.rows.find(r=>r.key==='a:C1').description,'Local cargo','Recovery preserves valid row edits');
@@ -84,8 +89,8 @@ try{
  assert(button('Muat ulang dan tinjau'),'Failed recovery stays retryable by explicit read action');
  assert.equal(mounted.root.findByProps({'aria-label':'Catatan rekap'}).props.value,'Keep my local notes','Failed recovery keeps the edit draft');
  failRead=false;await click('Muat ulang dan tinjau');
- assert(button('Unduh Excel').props.disabled);await confirm();await click('Unduh Excel');
- assert.equal(publications,2,'Only explicit fresh confirmation publishes after recovery');
+ assert(!button('Unduh Excel').props.disabled);await click('Unduh Excel');
+ assert.equal(publications,2,'Only a fresh explicit click publishes after recovery');
  assert.equal(recoveryRequests.at(-1).body.selection[0].version,5);assert.equal(recoveryRequests.at(-1).body.fingerprint,'fp-5');
  await click('Unduh Excel');assert.equal(publications,2,'Committed download still never republishes after recovery');
  console.log('PASS stale-version explicit GET/rebase recovery, preserved edits, fresh preview and no automatic publication');
@@ -102,7 +107,7 @@ try{
   return {data:{...result(body),selection:body.selection,records:[{billId:'a',billNumber:'BL-A',rows},{billId:'b',billNumber:'BL-B',rows:[]}],groups:[{key:'all',billNumbers:['BL-A','BL-B'],rows}]}};
  };
  await act(async()=>{mounted=create(React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,null,React.createElement(Manager,{initialIds:['a','b'],onClose(){}}))));});
- await click('Ubah rincian');await edit('Catatan kontainer C1','Keep source note');await click('Pratinjau rekap');await confirm();await click('Unduh Excel');
+ await click('Ubah rincian');await edit('Catatan kontainer C1','Keep source note');await click('Pratinjau rekap');await click('Unduh Excel');
  changedSources=true;await click('Muat ulang dan tinjau');
  const rebased=rebases.at(-1).body;
  assert.deepEqual(rebased.selection,[{id:'a',version:8},{id:'b',version:8}],'Recovery refreshes every selected B/L version');
@@ -110,6 +115,6 @@ try{
  assert.equal(rebased.config.rows.find(r=>r.key==='a:C1').notes,'Keep source note','Row notes survive source replacement');
  assert.equal(rebased.config.rows.find(r=>r.key==='a:C1').description,undefined,'Old partner cargo is never copied into replacement manual source');
  assert(JSON.stringify(mounted.toJSON()).includes('C3'),'New containers are included by the fresh preview');
- assert(button('Unduh Excel').props.disabled);
+ assert(!button('Unduh Excel').props.disabled);
  console.log('PASS multi-B/L version refresh, removed/new containers and invalid partner-source rebase');
-}finally{if(mounted)await act(async()=>mounted.unmount());await server.close();ReactDOM.createPortal=portal;delete globalThis.window;delete globalThis.document;delete globalThis.localStorage;}
+}finally{if(mounted)await act(async()=>mounted.unmount());await server.close();await rm(cacheDir,{recursive:true,force:true});ReactDOM.createPortal=portal;delete globalThis.window;delete globalThis.document;delete globalThis.localStorage;delete globalThis.__unifiedVoyagePackingAPI;}

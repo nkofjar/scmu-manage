@@ -118,6 +118,15 @@ try{
  await mount({bill:{...saved(),files:[]}});assert(!button('Lihat Packing List'),'Dangling partner evidence cannot silently use manual fallback');
  for(const registerData of [{partnerPackingDocument:null},{partnerPackingAuto:null}]){await mount({bill:{...bill(),registerData}});assert(!button('Lihat Packing List'),'Malformed persisted source marker cannot silently fall back');}
  await mount({readonly:true});assert(!button('Lihat Packing List'));await mount({bill:{...bill(),archivedAt:'synthetic'}});assert(!button('Lihat Packing List'));
+ const linked={id:'linked',category:'PACKING_LIST',source:'LINKED_PACKING',readOnly:true,originalName:'linked.pdf',scope:{billIds:['a']}};
+ await mount({bill:{...bill(),allocations:[{packingList:{document:{filename:'linked.pdf'}}}]}});
+ get=async()=>({data:{version:7,data:[linked]}});await update({visible:false});await update({visible:true});
+ await run(()=>button('linked.pdf').props.onClick());
+ assert(!button('Baca ulang PL')&&!button('Hapus'),'Linked original is read-only');
+ const linkedOutput=button('Lihat Packing List');assert(linkedOutput,'Linked original still opens the scoped legacy PL view');
+ await run(()=>linkedOutput.props.onClick());const linkedPacking=mounted.root.findByType('synthetic-voyage');
+ assert.deepEqual(linkedPacking.props.initialIds,['a']);assert.equal(linkedPacking.props.outputScope,'BILL');assert.equal(linkedPacking.props.expectedJourneyId,'j');assert.equal(linkedPacking.props.lockSelection,true);
+ assert(calls.every(c=>c[0]==='GET'),'Opening linked original and view never uploads, rereads or deletes');
  pass('attachment-free B/L opens exact locked BILL scope while uploaded or dangling sources never fall back');
  const sibling={id:'sibling',billId:'a',category:'PACKING_LIST',originalName:'other.xlsx'},invoice={id:'invoice',category:'INVOICE',originalName:'invoice.pdf'};
  const withFiles=()=>({...saved(),billNumber:'BL-A',files:[...saved().files,sibling,invoice]});

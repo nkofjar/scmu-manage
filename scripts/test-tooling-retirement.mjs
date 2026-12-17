@@ -75,12 +75,13 @@ function loadRouter(relative) {
     '../services/jpt': { STAFF: ['ADMIN', 'SUPER_ADMIN'], route: handler => handler, transaction: forbidden, fail },
     '../services/driverOperations': forbidden,
     '../services/journeys': forbidden,
+    '../services/journeyManualEntry': forbidden,
     '../services/journeyLifecycle': forbidden,
     '../services/jobFiles': forbidden,
     '../services/driverDispatch': forbidden,
     '../services/blRegister': forbidden,
     '../services/registerExport': { exportHandler: () => {} },
-    './registerDocuments': () => {}, './packingImport': () => {},
+    './registerDocuments': () => {}, './packingImport': () => {}, './packingEditor': () => {},
     './partnerPackingSummary': () => {}, './internalPacking': () => {}, './driverDispatch': () => {},
   };
   isolated(relative, dependencies);

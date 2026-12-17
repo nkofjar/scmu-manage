@@ -72,8 +72,9 @@ function verifyDetails(bill){
 async function verifySource(bill){
  verifyDetails(bill);const document=bill.registerData?.partnerPackingDocument;if(!document)return;
  const file=bill.files.find(f=>f.id===document.sourceFileId&&f.category==='PACKING_LIST');let buffer;
- try{buffer=await fs.readFile(files.filePath(file.filename));}catch(error){if(error.code==='ENOENT')fail(false,'File sumber PL mitra tidak ditemukan. Unggah ulang atau baca ulang sumber.',409);throw error;}
- fail(hash(buffer)===document.sourceHash,'File sumber PL mitra berubah. Baca ulang sumber.',409);
+ const unavailable=message=>Object.assign(new Error(message),{status:409,code:'PARTNER_PL_ORIGINAL_UNVERIFIED'});
+ try{buffer=await fs.readFile(files.filePath(file.filename));}catch(error){if(error.code==='ENOENT')throw unavailable('File sumber PL mitra tidak ditemukan. Unggah ulang atau baca ulang sumber.');throw error;}
+ if(hash(buffer)!==document.sourceHash)throw unavailable('File sumber PL mitra berubah. Baca ulang sumber.');
 }
 module.exports={apply,guard,basis,upload,verifySource,verifyDetails};
 

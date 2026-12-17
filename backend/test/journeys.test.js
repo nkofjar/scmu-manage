@@ -79,6 +79,34 @@ test('persisted operational projection preserves exact legacy deadline absence a
  }
  f.row.departureDate='2026-11-01T00:00:00.000Z';const schedule=workspace.effectiveSchedule({journeyId:'parent',journey:f.row,registerData:{register:{arrivalDate:'2000-01-01'}}});assert.equal(schedule.arrivalDate,f.row.arrivalDate);assert.equal(schedule.departureDate,f.row.departureDate);assert.equal(schedule.journeyVersion,3);assert.equal(require('../src/services/blRegister').include.journey.select.departureDate,true);assert.equal(require('../src/services/blRegister').include.journey.select.version,true);
 });
+test('journey origin persists on empty voyages, is editable, and flows through detail, list and XLSX',async()=>{
+ const row={id:'origin-journey',version:1,files:[],bills:[],data:{retained:true}},writes=[],logs=[];
+ const tx={shippingJourney:{create:async({data})=>{Object.assign(row,data,{data:{...row.data,...data.data}});return structuredClone(row);},findUnique:async({where})=>{assert.equal(where.id,row.id);return structuredClone(row);},findMany:async()=>[structuredClone(row)],update:async({where,data})=>{assert.equal(where.id,row.id);writes.push(data);Object.assign(row,data,{version:row.version+1});return row;}},activityLog:{create:async({data})=>logs.push(data)}};
+ const user={id:'staff'},created=await service.save(tx,user,null,{origin:'  Surabaya  '});
+ assert.equal(row.data.origin,'Surabaya');assert.equal(created.origin,'Surabaya');assert.deepEqual(created.origins,['Surabaya']);
+ assert.equal((await service.list(tx)).data[0].origin,'Surabaya');assert.deepEqual(service.summary(row).origins,['Surabaya']);
+ const prisma=require('../src/prisma'),originalFindMany=prisma.shippingJourney.findMany,express=require('express');let server;
+ prisma.shippingJourney.findMany=tx.shippingJourney.findMany;
+ try{
+  const app=express();app.use((req,res,next)=>{req.user={id:'staff',role:'ADMIN'};next();});app.use('/journeys',require('../src/routes/journeys'));app.use((error,req,res,next)=>res.status(error.status||500).json({message:error.message}));
+  server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+  const response=await fetch(`http://127.0.0.1:${server.address().port}/journeys/export.xlsx`);assert.equal(response.status,200);
+  const workbook=new(require('exceljs').Workbook)();await workbook.xlsx.load(await response.arrayBuffer());assert.equal(workbook.getWorksheet('Pengiriman').getCell('E2').value,'Surabaya');
+ }finally{prisma.shippingJourney.findMany=originalFindMany;if(server)await new Promise(resolve=>server.close(resolve));}
+ row.bills=[presentationBill('origin-a',{portOfLoading:'Makassar'}),presentationBill('origin-b',{portOfLoading:'Ambon'})];
+ const originals=structuredClone(row.bills);
+ await assert.rejects(service.save(tx,user,row.id,{version:0,origin:'Jakarta'}),error=>error.status===422||error.status===409);
+ await assert.rejects(service.save(tx,user,row.id,{version:1,origin:[]} ),error=>error.status===422);
+ assert.equal(writes.length,0);
+ const edited=await service.save(tx,user,row.id,{version:1,origin:'Jakarta'});
+ assert.equal(edited.origin,'Jakarta');assert.deepEqual(edited.origins,['Jakarta','Makassar','Ambon']);
+ assert.deepEqual(edited.bills.map(b=>b.portOfLoading),['Makassar','Ambon']);assert.deepEqual(row.bills,originals);assert.equal(row.data.retained,true);
+ await service.save(tx,user,row.id,{version:2,notes:'Unrelated'});assert.equal(row.data.origin,'Jakarta');
+ const cleared=await service.save(tx,user,row.id,{version:3,origin:''});
+ assert.equal(cleared.origin,null);assert.equal(row.data.origin,null);assert.deepEqual(cleared.origins,['Makassar','Ambon']);assert.deepEqual(row.bills,originals);
+ delete row.data.origin;await service.save(tx,user,row.id,{version:4,notes:'Historical'});assert(!Object.hasOwn(row.data,'origin'));
+});
+
 test('journey identity separates voyage periods and destinations; drafts are never silently merged',()=>{
  const base={vesselName:'KM. TANTO SIAP',voyageNumber:'V.165',period:'2026',destination:'Merauke'};
  assert.equal(service.keyOf(base),service.keyOf({...base,vesselName:'TANTO SIAP',voyageNumber:'165'}));

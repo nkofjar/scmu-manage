@@ -21,10 +21,10 @@ try{
  const api=globalThis.__vesselSelectionAPI;
  const bill=n=>({id:'b'+n,journeyId:'j',version:n,billNumber:'BL-'+n,vesselName:'SHIP',voyageNumber:'V1',containers:[{number:'C'+n}],files:[]});
  const journey=bills=>({id:'j',vesselName:'SHIP',voyageNumber:'V1',bills});
- let current,requests;
+ let current,requests,blockingIds=[],opened=[];
  api.get=async url=>{requests.push({method:'GET',url});if(url==='/journeys/j')return {data:current};const value=current.bills.find(b=>url==='/bl-register/'+b.id);assert(value,'Unexpected GET '+url);return {data:value};};
- api.post=async(url,body)=>{requests.push({method:'POST',url,body});assert.equal(url,'/operations/voyage-packing/preview','No publication during selection');return {data:{documentScope:body.outputScope,journeyId:'j',title:'PACKING LIST',number:'PL',vesselName:'SHIP',voyageNumber:'V1',containerCount:body.selection.length,selection:body.selection,records:body.selection.map(s=>({billId:s.id,rows:[]})),groups:[],warnings:[],fingerprint:'fixture'}};};
- const mount=async bills=>{if(mounted)await act(async()=>mounted.unmount());current=journey(bills);requests=[];await act(async()=>{mounted=create(React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,null,React.createElement(Dialog,{journeyId:'j',onClose(){}}))));});};
+ api.post=async(url,body)=>{requests.push({method:'POST',url,body});assert.equal(url,'/operations/voyage-packing/preview','No publication during selection');return {data:{documentScope:body.outputScope,journeyId:'j',title:'PACKING LIST',number:'PL',vesselName:'SHIP',voyageNumber:'V1',containerCount:body.selection.length,selection:body.selection,records:body.selection.map(s=>({billId:s.id,billNumber:current.bills.find(b=>b.id===s.id).billNumber,rows:[]})),groups:[],warnings:[],draft:!!blockingIds.length,blockingBillIds:blockingIds,fingerprint:'fixture'}};};
+ const mount=async (bills,incomplete=[])=>{if(mounted)await act(async()=>mounted.unmount());current=journey(bills);requests=[];blockingIds=incomplete;opened=[];await act(async()=>{mounted=create(React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,null,React.createElement(Dialog,{journeyId:'j',onClose(){},onEditBill:id=>opened.push(id)}))));});};
  const text=()=>JSON.stringify(mounted.toJSON());
  const manager=()=>mounted.root.findAllByType(Manager)[0];
  const active=[bill(1),bill(2),bill(3)],excluded=[{...bill(4),archived:true,billNumber:null,containers:[]},{...bill(5),deleted:true,billNumber:null,containers:[]}];
@@ -36,43 +36,33 @@ try{
  await mount([...active,{...bill(6),registerData:{trash:{deletedAt:'2026-11-01'}}},{...bill(7),trash:{deletedAt:'2026-11-01'}},{...bill(8),archivedAt:'2026-11-01'},{...bill(9),registerData:{archivedAt:'2026-11-01'}}]);
  assert.deepEqual(manager().props.initialIds,active.map(b=>b.id),'Raw lifecycle flags must exclude inactive B/Ls just like projected booleans');
  console.log('PASS raw archive/trash flags exclude inactive sources without projected booleans');
- await mount([bill(1),{...bill(2),billNumber:null}]);
- assert(!manager(),'A numberless active bill must block the whole packing list instead of silently disappearing');
- assert(text().includes('Lengkapi nomor B/L'),'Explain missing B/L number');
- assert(text().includes('b2'),'Identify the incomplete source bill');
- assert(mounted.root.findAllByType('a').some(n=>n.props.href==='/bl-register/b2'),'Link directly to the bill requiring correction');
- assert.equal(requests.filter(r=>r.method==='POST').length,0,'Incomplete selection makes no preview or publication requests');
- console.log('PASS missing active B/L number blocks the complete selection with correction link');
+ const assertDraft=()=>{
+  assert(manager(),'An incomplete B/L stays in the voyage preview');
+  const posts=requests.filter(r=>r.method==='POST');assert.equal(posts.length,1,'Opening draft only requests a preview');
+  assert.equal(posts[0].url,'/operations/voyage-packing/preview');assert.equal(posts[0].body.allowDraft,true);
+  assert.deepEqual(posts[0].body.selection,[{id:'b1',version:1},{id:'b2',version:2}]);assert(text().includes('DRAF'));
+ };
+ await mount([bill(1),{...bill(2),billNumber:null}],['b2']);assertDraft();assert(text().includes('b2'),'Numberless B/L keeps its stable ID');
  for(const containers of [[],null,[{number:'   '}],[{number:'C2'},{number:null}]]){
-  const sourceBill={...bill(1),registerData:{partnerPackingDocument:{status:'READY',sourceFileId:'source'}}};
-  await mount([sourceBill,{...bill(2),containers}]);
-  assert(!manager(),'Another independent source must not hide missing fallback container identities');
-  assert(text().includes('BL-2')&&text().includes('Lengkapi nomor kontainer'));
-  assert.equal(requests.filter(r=>r.method==='POST').length,0);
+  for(const withPartner of [true,false]){
+   const sourceBill={...bill(1),registerData:withPartner?{partnerPackingDocument:{status:'READY',sourceFileId:'source'}}:{}};
+   await mount([sourceBill,{...bill(2),containers}],['b2']);assertDraft();
+  }
  }
- console.log('PASS independent source never hides missing sibling fallback container identities');
+ console.log('PASS missing number and container identities remain in the all-active draft preview');
  for(const status of ['READY','PARTIAL','UNREADABLE']){
   const sourceBill={...bill(1),containers:null,registerData:{partnerPackingDocument:{status,sourceFileId:'source'}}};
   await mount([sourceBill,bill(2)]);
   assert(manager(),'A valid source document needs no B/L container comparison, including incomplete documents');
   assert.deepEqual(requests.find(r=>r.method==='POST').body.selection,[sourceBill,bill(2)].map(b=>({id:b.id,version:b.version})));
  }
- await mount([{...bill(1),containers:null,registerData:{partnerPackingDocument:null}},bill(2)]);
- assert(!manager(),'A null document is not an independent detail source');
+ await mount([{...bill(1),containers:null,registerData:{partnerPackingDocument:null}},bill(2)],['b1']);assertDraft();
  for(const withPartner of [true,false]){
   const first={...bill(1),registerData:withPartner?{partnerPackingDocument:{status:'READY',sourceFileId:'source'}}:{}};
   await mount([first,bill(2)]);assert(manager(),'Valid fallback remains eligible before and after last partner source removal');
  }
  console.log('PASS per-record source admission covers partial/unreadable/null and last partner removal');
- for(const containers of [[],null,[{number:'   '}],[{number:'C2'},{number:null}]]){
-  await mount([bill(1),{...bill(2),containers}]);
-  assert(!manager(),'A bill with missing container identity must block the whole packing list');
-  assert(text().includes('Lengkapi nomor kontainer'),'Explain missing container data');
-  assert(text().includes('BL-2'),'Identify the incomplete B/L');
-  assert(mounted.root.findAllByType('a').some(n=>n.props.href==='/bl-register/b2'));
-  assert.equal(requests.filter(r=>r.method==='POST').length,0);
- }
- console.log('PASS empty and incomplete container identities block all-active selection without guessing');
+ await mount(excluded);assert(!manager(),'No active B/L keeps the preview closed');assert(requests.every(r=>r.method==='GET'));
  const many=Array.from({length:41},(_,i)=>bill(i+1));
  await mount(many);
  assert.deepEqual(manager().props.initialIds,many.map(b=>b.id),'Large voyages must not be truncated');
@@ -90,6 +80,18 @@ try{
  await act(async()=>resolveNext({data:{...journey(active),id:'j'}}));
  assert(!manager(),'Wrong-journey response cannot mount the publisher');
  console.log('PASS journey switches discard old publisher, reject stale callbacks and wrong-scope reads');
+ const editorBill={...bill(2),containers:[],registerData:{packingEditor:{revision:'editor-v1',source:{mode:'MANUAL'},sender:'Sender',groups:[{containerNumber:'PL-ONLY',recipient:'Recipient',items:[]}]}}};
+ await mount([bill(1),editorBill,bill(3),...excluded],['b2']);
+ assert(manager(),'A saved editor contributes its own containers even without B/L container rows');
+ assert.deepEqual(requests.find(r=>r.method==='POST').body.selection,[bill(1),editorBill,bill(3)].map(b=>({id:b.id,version:b.version})));
+ const list=mounted.root.findByProps({'data-voyage-packing-bills':true});
+ assert.deepEqual(list.findAllByProps({'data-voyage-included-bill':true}).map(row=>row.props['data-bill-id']),['b1','b2','b3']);
+ const fixes=list.findAllByProps({'data-voyage-fix-bill':true}).filter(n=>n.type==='button');
+ assert.equal(fixes.length,1,'Only the exact incomplete B/L has a correction action');
+ await act(async()=>fixes[0].props.onClick());
+ assert.deepEqual(opened,['b2'],'Open the correct B/L editor');
+ assert(mounted.root.findAllByType('button').some(n=>!n.props.disabled&&JSON.stringify(n.children).includes('Cetak / Simpan PDF')),'The incomplete voyage supports a local draft PDF');
+ console.log('PASS mixed source roster includes all active B/L and directs correction to the exact incomplete editor');
 }finally{
  if(mounted)await act(async()=>mounted.unmount());
  await server.close();await rm(cacheDir,{recursive:true,force:true});ReactDOM.createPortal=portal;delete globalThis.window;delete globalThis.document;delete globalThis.localStorage;delete globalThis.__vesselSelectionAPI;

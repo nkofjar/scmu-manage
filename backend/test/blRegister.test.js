@@ -7,7 +7,7 @@ function store() {
  const model=key=>({create:async({data})=>{const row={id:key+state[key].length,version:1,files:[],allocations:[],history:[],contentVersion:1,internalStatus:'SEA_UNCHECKED',releaseStatus:'SEA_RELEASE_PENDING',...data};state[key].push(row);return row},findUnique:async({where})=>state[key].find(x=>x.id===where.id),findFirst:async({where})=>state[key].find(x=>Object.entries(where).every(([k,v])=>typeof v==='object'?v.equals ? String(x[k]).toLowerCase()===v.equals.toLowerCase():true:x[k]===v)),findMany:async()=>state[key],update:async({where,data})=>{const row=state[key].find(x=>x.id===where.id);for(const [k,v] of Object.entries(data))row[k]=v&&v.increment?row[k]+v.increment:v;return row}});
  const tx={jobOrder:model('jobs'),shipment:model('shipments'),seaBill:model('bills'),jobDocument:model('documents'),activityLog:model('logs'),packingList:{findMany:async()=>[]},seaBillCargo:{findMany:async()=>[]},seaBillRevision:{create:async()=>({})},company:{findUnique:async()=>({id:'scmu',isInternal:true,isActive:true,name:'SCMU'})}};
  const find=tx.seaBill.findUnique; tx.seaBill.findUnique=async q=>{const row=await find(q);if(row){row.shipment=state.shipments.find(x=>x.id===row.shipmentId);row.job=state.jobs.find(x=>x.id===row.jobId);row.allocations=[];}return row};
- tx.seaBill.findFirst=async({where})=>{const row=where.id ? await tx.seaBill.findUnique({where}):state.bills.find(x=>x.billNumber?.toLowerCase()===where.billNumber?.equals?.toLowerCase());return row};
+ tx.seaBill.findFirst=async({where})=>{if(typeof where.id==='string')return tx.seaBill.findUnique({where});if(where.registerNumber)return state.bills.find(x=>x.registerNumber===where.registerNumber);assert(where.billNumber?.equals,'Unexpected B/L predicate');return state.bills.find(x=>x.id!==where.id?.not&&!x.registerData?.trash?.deletedAt&&x.billNumber?.toLowerCase()===where.billNumber.equals.toLowerCase());};
  return {tx,state};
 }
 test('one-form BL creation persists real linked receiving job, pending sea leg, document and operations; rejects duplicates before writes',async()=>{
@@ -18,6 +18,28 @@ test('one-form BL creation persists real linked receiving job, pending sea leg, 
  assert.equal(state.documents.length,1);assert.equal(result.internalStatus,'SEA_UNCHECKED');assert.equal(result.releaseStatus,'SEA_RELEASE_PENDING');assert.equal(result.receiptStatus,'SEA_NOT_RECEIVED');
  await assert.rejects(register.create(tx,{id:'staff'},body),/already/);assert.equal(state.jobs.length,1);
  const draft=await register.create(tx,{id:'staff'},{containers:[]});assert.equal(draft.billNumber,null);assert.equal(draft.registerIdentity,null);assert.equal(draft.workflow.matching,undefined);assert.equal(state.jobs.length,2);
+});
+test('new manual and reviewed B/Ls inherit their selected journey origin without rewriting historical children',async()=>{
+ const {tx,state}=store(),user={id:'staff',role:'ADMIN'},journeys=require('../src/services/journeys'),batch=require('../src/services/documentBatch'),before={id:'same-journey',version:1,period:'2026',data:{origin:'Surabaya'},files:[],bills:[]};
+ tx.shippingJourney={findUnique:async()=>before,update:async()=>{before.version++;return before;}};
+ const old={id:'old-bill',journeyId:before.id,portOfLoading:'Makassar',registerData:{},files:[],allocations:[],containers:[]};before.bills.push(old);
+ const manual=await register.create(tx,user,{journeyId:before.id});assert.equal(manual.portOfLoading,'Surabaya');
+ const session={id:'synthetic-upload',createdById:user.id,expiresAt:new Date(Date.now()+60000),mimeType:'application/pdf',filename:'synthetic-jr.pdf',originalName:'Synthetic B/L.pdf',hash:'synthetic',size:1,extracted:{batch:true,parser:'TEST',fields:{portOfLoading:'PDF DIFFERENT'}}};
+ tx.bLImportSession={findUnique:async({where})=>{assert.equal(where.id,session.id);return session;},update:async({where,data})=>{assert.equal(where.id,session.id);Object.assign(session,data);return session;}};
+ tx.seaBill.findMany=async({where})=>{assert(where.AND&&where.OR,'Expected a B/L target lookup');return [];};
+ tx.seaBillFile={findMany:async()=>[],create:async({data})=>{const file={id:'uploaded-file',...data};state.bills.find(b=>b.id===data.billId).files.push(file);return file;}};
+ const upload=await batch.commit(tx,user,{sessionId:session.id,journeyId:before.id,confirmed:true,documentType:'BILL_OF_LADING',action:'CREATE',fields:{billNumber:'NEW-REVIEWED',portOfLoading:'PDF DIFFERENT'}});
+ const reviewed=await register.get(tx,upload.createdBillIds[0]);
+ assert.equal(reviewed.portOfLoading,'Surabaya');assert.equal(reviewed.registerData.blSourceData.originalFields.portOfLoading,'PDF DIFFERENT');assert.equal(reviewed.registerData.blSourceData.reviewedFields.portOfLoading,'PDF DIFFERENT');
+ const fresh=await register.create(tx,user,{portOfLoading:'DOCUMENT ORIGIN'},{newJourney:journeys.present(before)});assert.equal(fresh.portOfLoading,'Surabaya');
+ assert.deepEqual(state.jobs.map(job=>job.originCity),['Surabaya','Surabaya','Surabaya']);
+ assert.deepEqual(state.shipments.map(shipment=>shipment.originCity),['Surabaya','Surabaya','Surabaya']);
+ assert.equal(old.portOfLoading,'Makassar');
+ before.data.origin=null;
+ const distinct=await register.create(tx,user,{journeyId:before.id,portOfLoading:'Ambon'});assert.equal(distinct.portOfLoading,'Ambon');
+ before.data.origin='Surabaya';
+ const later=await register.create(tx,user,{journeyId:before.id});assert.equal(later.portOfLoading,'Surabaya');
+ assert.equal(distinct.portOfLoading,'Ambon');
 });
 test('operations update is optimistic, audited, keyed by container number and does not invalidate matched BL',async()=>{
  const {tx,state}=store();let row=await register.create(tx,{id:'staff'},{billNumber:'B',containers:[{number:'A',size:'20'},{number:'B',size:'40'}]});

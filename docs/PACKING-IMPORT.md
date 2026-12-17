@@ -10,6 +10,14 @@ Status pembacaan adalah **Siap dibuat PL** atau **Ada bagian belum terbaca**. Ha
 
 `KANTOR C.xlsx` adalah referensi keluaran internal SCMU. Berkas Excel dari mitra menjadi sumber transkripsi dan tetap disimpan terpisah dari dokumen internal yang dihasilkan.
 
+## Editor Packing List per B/L
+
+Buka **Pengiriman → Daftar B/L → Buat / Edit Packing List** pada baris tujuan. Pilih **Excel PL mitra**, **PDF B/L**, atau **Isi manual**. Pembacaan dokumen hanya menyiapkan usulan untuk draf. Periksa file asli dan lengkapi hasil yang belum terbaca; PDF B/L adalah ringkasan dan rincian yang tidak tercantum tidak diisi dengan perkiraan. Excel PL mitra tidak dicocokkan dengan B/L. Pilihan manual tidak memerlukan file.
+
+Form menampilkan pengirim, penerima, kontainer, segel, jenis kontainer dan daftar barang dengan jumlah/satuannya. **Pratinjau PL** berubah saat form diedit; file asli tidak diubah. Di layar kecil gunakan tab **Data** dan **Pratinjau**. **Simpan PL** mencatat draf pada B/L yang dipilih, termasuk draf belum lengkap. Dari pratinjau data tersimpan, cetak PDF atau unduh Excel tanpa centang tambahan. Data belum lengkap menghasilkan berkas bertanda **DRAF**, bukan terbitan final; kolom yang belum diketahui tetap kosong.
+
+**Buat Packing List kapal** mengambil semua B/L aktif pada pengiriman yang sama tanpa unggah ulang. Daftar B/L yang ikut dan tindakan **Lengkapi PL** menunjukkan sumber yang perlu diperbaiki. Hanya tampilan cetak yang dikelompokkan menurut penerima dan pengirim; catatan B/L, file sumber, dan keluaran yang pernah diterbitkan tetap terpisah. Lampiran PL lama tetap dapat dikelola tanpa menghapus B/L.
+
 ## Ringkasan langsung setelah unggah PL mitra
 
 Unggah dokumen berkategori **Packing List mitra** dari tab Dokumen atau dari Kelola Packing List. Modal **Ringkasan Packing List Mitra** langsung terbuka. Ringkasan sumber dapat dicetak sebelum B/L tersedia, setelah admin memeriksa isi ringkasan terhadap file asli. Impor rincian barang tidak diwajibkan.

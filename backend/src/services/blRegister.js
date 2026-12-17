@@ -26,13 +26,26 @@ async function registerNumber(tx,value,before) {
  fail(!found || found.id===before?.id,'This register number is already used',409);
  return result;
 }
-async function create(tx,user,body) {
+function normalizeCreate(body,user) {
  const billNumber=text(body.billNumber,'BL number',100,true);
  const registerAmount=require('./registerFields').registerAmount(body.registerAmount);
+ const ops=normalize(body,{},user);
+ const fields=sea.metadata({...body,billNumber,containers:ops.containers.map(({number,seal})=>({number,seal}))});
+ return {billNumber,registerAmount,ops,fields};
+}
+async function create(tx,user,body,{newJourney}={}) {
+ const {billNumber,registerAmount,ops,fields}=normalizeCreate(body,user);
  const identity=await registerNumber(tx,body.registerNumber);
  const links=await require('./vessels').links(tx,body);
- const journey=await require('./journeys').forBill(tx,user,{...body,...links});
- const ops=normalize(body,{},user);const fields=sea.metadata({...body,billNumber,containers:ops.containers.map(({number,seal})=>({number,seal}))});
+ const journeys=require('./journeys');
+ // Only the combined workflow can supply a freshly created parent. The normal
+ // register path still handles existing journey links and legacy grouping.
+ if(newJourney){journeys.mutable(newJourney);fail(journeys.compatible(newJourney,{...fields,...links}),'Kapal, voyage, atau tujuan B/L berbeda dengan pengiriman yang dipilih.',409);}
+ const journey=newJourney||await journeys.forBill(tx,user,{...body,...links});
+ // Only new children inherit the explicit voyage origin; existing B/Ls retain
+ // their own evidence, and a legacy child origin never becomes a parent default.
+ const origin=journeys.originOf(journey);
+ if(origin)fields.portOfLoading=origin;
  await sea.registerIdentity(tx,billNumber);
  const owner=await customer(tx);
  const job=await tx.jobOrder.create({data:{jobNumber:number('JOB'),jobType:'RECEIVER',title:billNumber?`BL ${billNumber}`:'Draf pengiriman',customerId:owner.id,originCity:fields.portOfLoading||'Unconfirmed',destCity:fields.portOfDischarge||'Unconfirmed',cargoDescription:ops.register.cargoDescription||'Unconfirmed',packages:0,currency:'IDR',recipientName:owner.name,createdById:user.id}});
@@ -194,4 +207,4 @@ async function charges(tx,user,id,body) {
  await tx.seaBill.update({where:{id},data:{version:{increment:1}}});
  return {jobId:bill.jobId,jobNumber:bill.job.jobNumber,jobUrl:`/jobs/${bill.jobId}`,charges:result,approvals,version:bill.version+1,...calculation};
 }
-module.exports={normalize,STATUSES,create,get,present,include,update,list,collectAll,archive,availability,estimate,charges};
+module.exports={normalize,normalizeCreate,STATUSES,create,get,present,include,update,list,collectAll,archive,availability,estimate,charges};

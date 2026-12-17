@@ -85,10 +85,13 @@ test('split child commit retains original provenance in durable metadata and sou
 
 test('split endpoint is authenticated, operator-gated and returns the agreed batch contract',async()=>{
  const router=require('express').Router(),calls=[],actor={id:'admin',role:'ADMIN'},db={safe:true};
- isolated('routes/blImports.js',{'express':{Router:()=>router},'../prisma':db,'../middleware/auth':{authenticate:(req,res,next)=>next(),authorize:(...roles)=>(req,res,next)=>{calls.push(roles);next();}},'../services/jpt':{STAFF:['ADMIN'],OPERATORS:['ADMIN'],route:fn=>fn,transaction:()=>{throw Error('Route must not put PDF work in a database transaction');}},'../services/jobFiles':{},'../services/blImports':{},'../middleware/rateLimiter':{batchUploadLimiter:(req,res,next)=>next(),uploadLimiter:(req,res,next)=>next()},'../services/blImportSplit':{split:async(...args)=>{assert.deepEqual(args,[db,actor,'source',{ranges:[{start:1,end:1},{start:2,end:2}]}]);return {documents:[],sourceSessionId:'source',sourcePageCount:2};}}});
+ const definite=Object.assign(Error('Synthetic protected PDF'),{status:422});let failure;
+ isolated('routes/blImports.js',{'express':{Router:()=>router},'../prisma':db,'../middleware/auth':{authenticate:(req,res,next)=>next(),authorize:(...roles)=>(req,res,next)=>{calls.push(roles);next();}},'../services/jpt':{STAFF:['ADMIN'],OPERATORS:['ADMIN'],route:fn=>fn,transaction:()=>{throw Error('Route must not put PDF work in a database transaction');}},'../services/jobFiles':{},'../services/blImports':{},'../middleware/rateLimiter':{batchUploadLimiter:(req,res,next)=>next(),uploadLimiter:(req,res,next)=>next()},'../services/blImportSplit':{splitRejection:error=>error===definite?{splitRejected:true,message:error.message}:null,split:async(...args)=>{assert.deepEqual(args,[db,actor,'source',{ranges:[{start:1,end:1},{start:2,end:2}]}]);if(failure)throw failure;return {documents:[],sourceSessionId:'source',sourcePageCount:2};}}});
  const layer=router.stack.find(layer=>layer.route?.path==='/batch/:id/split');assert(layer,'explicit split HTTP route is missing');assert.equal(layer.route.methods.post,true);
- const req={user:actor,params:{id:'source'},body:{ranges:[{start:1,end:1},{start:2,end:2}]}},res={status(code){this.code=code;return this;},json(data){this.data=data;return this;}};
- const stack=layer.route.stack;await stack[0].handle(req,res,()=>{});await stack.at(-1).handle(req,res);assert.equal(res.code,201);assert.equal(res.data.sourceSessionId,'source');assert.deepEqual(calls,[['ADMIN']]);
+ const req={user:actor,params:{id:'source'},body:{ranges:[{start:1,end:1},{start:2,end:2}]}},res={setHeader(name,value){assert.equal(name,'Cache-Control');this.cache=value;},status(code){this.code=code;return this;},json(data){this.data=data;return this;}};
+ const stack=layer.route.stack;await stack[0].handle(req,res,()=>{});await stack.at(-1).handle(req,res);assert.equal(res.code,201);assert.equal(res.cache,'private, no-store');assert.equal(res.data.sourceSessionId,'source');assert.deepEqual(calls,[['ADMIN']]);
+ failure=definite;await stack.at(-1).handle(req,res);assert.equal(res.code,422);assert.deepEqual(res.data,{splitRejected:true,message:definite.message});
+ failure=Object.assign(Error('Uncertain status 422'),{status:422});res.data=null;await assert.rejects(stack.at(-1).handle(req,res),error=>error===failure);assert.equal(res.data,null);
 });
 
 test('fixed owning journey fills only missing shared fields and preserves source identifiers and conflicts',async()=>{
@@ -120,7 +123,7 @@ test('existing file purge retains immutable original from committed historical s
 test('post-commit response failure retains staged child bytes and retry recovers the same sessions',async t=>{
  const f=await fixture(t),find=f.db.bLImportSession.findUnique;let failed=false;
  f.db.bLImportSession.findUnique=async query=>{if(query.where.id!=='source'&&!failed){failed=true;throw Error('synthetic response read failure');}return find(query);};
- const body={ranges:[{start:1,end:2},{start:3,end:4}]};await assert.rejects(f.service.split(f.db,f.user,'source',body),/synthetic response read failure/);
+ const body={ranges:[{start:1,end:2},{start:3,end:4}]};await assert.rejects(f.service.split(f.db,f.user,'source',body),error=>/synthetic response read failure/.test(error.message)&&!f.service.splitRejection?.(error));
  assert.equal(f.rows.size,3);assert.equal((await fs.readdir(f.directory)).length,3);
  const retry=await f.service.split(f.db,f.user,'source',body);assert.equal(retry.documents.length,2);
 });
@@ -136,7 +139,11 @@ test('deduplicated child attachment still records durable original provenance',a
 test('encrypted source is rejected without staged writes',async t=>{
  const f=await fixture(t),Doc=require('pdfkit'),doc=new Doc({userPassword:'synthetic-only'}),chunks=[];doc.on('data',c=>chunks.push(c));const ready=new Promise(resolve=>doc.on('end',resolve));doc.text('synthetic encrypted one');doc.addPage().text('synthetic encrypted two');doc.end();await ready;
  const bytes=Buffer.concat(chunks);await fs.writeFile(path.join(f.directory,'source.pdf'),bytes);f.source.hash=hash(bytes);f.source.size=bytes.length;
- await assert.rejects(f.service.split(f.db,f.user,'source',{ranges:[{start:1,end:1},{start:2,end:2}]}),e=>e.status===422);assert.equal(f.writes.length,0);
+ await assert.rejects(f.service.split(f.db,f.user,'source',{ranges:[{start:1,end:1},{start:2,end:2}]}),error=>{
+  assert.equal(error.status,422);
+  assert.deepEqual(f.service.splitRejection?.(error),{splitRejected:true,message:'PDF tidak dapat dipisahkan; gunakan PDF valid tanpa kata sandi.'});return true;
+ });
+ assert.equal(f.writes.length,0);assert.deepEqual(await fs.readdir(f.directory),['source.pdf']);
 });
 
 test('batch DTO exposes actual page count',async t=>{

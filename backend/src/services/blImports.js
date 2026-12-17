@@ -6,6 +6,7 @@ async function get(tx, user, id) {
  id=text(id,'Sesi unggahan',100);
  const session = await tx.bLImportSession.findUnique({where:{id}});
  fail(session && session.createdById===user.id,'Pratinjau unggahan tidak ditemukan.',404);
+ fail(!['PACKING_EDITOR','MANUAL_ENTRY_PACKING'].includes(session.extracted?.kind),'Gunakan sesi sumber PL hanya di editor Packing List.',409);
  fail(session.expiresAt>new Date(),'Pratinjau kedaluwarsa. Unggah ulang dokumen.',410);return session;
 }
 async function prepare(tx,user,file) {
@@ -21,6 +22,7 @@ async function prepare(tx,user,file) {
 }
 async function cancel(tx,user,id) {
  const session=await tx.bLImportSession.findUnique({where:{id}});fail(session&&session.createdById===user.id,'Pratinjau unggahan tidak ditemukan.',404);
+ fail(!['PACKING_EDITOR','MANUAL_ENTRY_PACKING'].includes(session.extracted?.kind),'Gunakan sesi sumber PL hanya di editor Packing List.',409);
  await tx.bLImportSession.delete({where:{id}});await tx.documentFilePurge.upsert({where:{filename:session.filename},create:{filename:session.filename},update:{}});return session.filename;
 }
 async function prepareExisting(tx,user,billId,fileId){
@@ -37,6 +39,7 @@ async function save(tx,user,id,body) {
  fail(['DRAFT','FINAL'].includes(body.importCategory),'Pilih jenis dokumen B/L.');
  const session=await get(tx,user,body.importSessionId);
  fail(!session.extracted?.split,'PDF ini sudah dipisahkan. Simpan setiap dokumen hasil pemisahan secara terpisah.',409);
+ fail(!session.extracted?.manualEntryClaimed,'Sumber PDF B/L sudah disimpan.',409);
  const existingSource=session.extracted?.sourceFileId;
  if(existingSource){fail(id===session.extracted.sourceBillId,'Sumber B/L harus tetap pada pengiriman asalnya.');const current=await register.get(tx,id);fail(current.files.some(f=>f.id===existingSource&&f.filename===session.filename),'File B/L sumber sudah berubah atau dihapus. Baca ulang dokumen.',409);}
  const reviewed={...body};

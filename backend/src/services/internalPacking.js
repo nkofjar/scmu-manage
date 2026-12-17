@@ -95,7 +95,7 @@ async function saveReport(tx,user,id,body){
 // Per-B/L legacy publishers cannot validate the complete active journey or source bytes.
 // Keep sourceSnapshot available for operational review; guard only current issuance.
 function assertLegacyPublication(bill){
- fail(!Object.hasOwn(bill.registerData||{},'partnerPackingAuto')&&!Object.hasOwn(bill.registerData||{},'partnerPackingDocument'),'PL mitra: gunakan PL B/L atau PL kapal pada layanan VoyagePacking (PL gabungan voyage untuk seluruh B/L aktif), bukan penerbitan PL lama yang memetakan rincian ke B/L.',409);
+ fail(!['partnerPackingAuto','partnerPackingDocument','packingEditor'].some(key=>Object.hasOwn(bill.registerData||{},key)),'Gunakan PL B/L atau PL kapal pada layanan VoyagePacking (PL gabungan voyage untuk seluruh B/L aktif), bukan penerbitan PL lama yang memetakan rincian ke B/L.',409);
 }
 async function assertLegacyJourneyPublication(tx,bill){
  assertLegacyPublication(bill);

@@ -7,6 +7,7 @@ router.use(authenticate,authorize(...STAFF));
 router.get('/export.xlsx',require('../services/registerExport').exportHandler);
 router.use(require('./registerDocuments'));
 router.use(require('./packingImport'));
+router.use(require('./packingEditor'));
 router.use(require('./partnerPackingSummary'));
 router.use(require('./internalPacking'));
 router.use(require('./driverDispatch'));

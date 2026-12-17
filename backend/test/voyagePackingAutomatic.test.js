@@ -119,6 +119,7 @@ test('legacy journey and unlinked standalone explicit subsets remain available w
  const calls=[];t.mock.method(require('../src/services/partnerPackingAuto'),'verifySource',async bill=>{calls.push(bill.id);});
  for(const linked of [true,false]){
   const f=fixture();if(!linked)f.bills.forEach(b=>{b.journeyId=null;});
+  Object.assign(f.bills[0],{packages:7,packageUnit:'SAK'});
   f.body.selection=f.body.selection.slice(0,1);const {data}=await service.read(f.tx,f.body);
   assert.deepEqual(data.selection,f.body.selection);
   await service.save(f.tx,{id:'admin'},{selection:f.body.selection,confirmed:true,fingerprint:data.fingerprint},{filename:'legacy-subset.xlsx'},data);

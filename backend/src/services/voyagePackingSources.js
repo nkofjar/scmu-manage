@@ -87,7 +87,9 @@ function row(bill,container,containers,edit,reviewed,options={}){
   quantity=supplied?(blank?null:integer(edit.quantity,'Jumlah kemasan',0,1000000)):containers.length===1&&declaredUnit&&Number.isInteger(bill.packages)?bill.packages:null;
   unit=optional(edit.unit,'Satuan',30)?.toUpperCase()||(!supplied?declaredUnit:null);
   fail(options.allowIncomplete||quantity==null||unit,'Isi satuan untuk jumlah barang.');
-  description=optional(edit.description,'Uraian cetak')||container.goodsDescription||acceptedGroup?.description||bill.registerData?.register?.cargoDescription||null;
+  const sourceDescription=container.goodsDescription||acceptedGroup?.description||bill.registerData?.register?.cargoDescription||null;
+  // Replay configs echo derived text; only an actual edit is subject to the print override limit.
+  description=edit.description===sourceDescription?sourceDescription:optional(edit.description,'Uraian cetak')||sourceDescription;
   recipients=[{name:bill.consigneeName||null,address:null,phone:null,notes:null,quantity,unit}];
   sources=[{billId:bill.id,billNumber:bill.billNumber,containerNumber:container.number,category:'BILL_OF_LADING',contentVersion:bill.contentVersion||null,description:container.goodsDescription||bill.registerData?.register?.cargoDescription||null,declaredPackages:bill.packages??null,declaredUnit,seal:container.seal||null}];
  }
@@ -121,4 +123,36 @@ function documentRecord(bill,index=0){
  });
  return {billId:bill.id,billNumber:bill.billNumber,version:bill.version,sourceFileId:document.sourceFileId,sourceHash:document.sourceHash,sourceDocument:document,sourceSender:sender,sourceRecipient:header.recipientName||header.consigneeName||null,sender,recipient:header.recipientName||header.consigneeName||rows[0]?.recipient||null,order:index,rows};
 }
-module.exports={review,row,documentRecord,hasPartnerMetadata,partnerFiles,linkedSources};
+const hasEditor=bill=>Object.hasOwn(bill.registerData||{},'packingEditor');
+const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const nullableText=value=>value===null||typeof value==='string';
+const editorGroupFields=['recipient','containerNumber','seal','containerType'];
+function editorRecord(bill,index=0){
+ if(!hasEditor(bill))return null;
+ const editor=bill.registerData.packingEditor;
+ const validItem=item=>object(item)&&nullableText(item.description)&&nullableText(item.unit)&&(item.quantity===null||Number.isFinite(item.quantity)&&item.quantity>=0&&item.quantity<=Number.MAX_SAFE_INTEGER);
+ const validGroup=group=>object(group)&&editorGroupFields.every(field=>nullableText(group[field]))&&Array.isArray(group.items)&&group.items.every(validItem);
+ fail(object(editor)&&typeof editor.revision==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(editor.revision)
+  &&nullableText(editor.sender)&&object(editor.source)&&['EXCEL','PDF','MANUAL'].includes(editor.source.mode)
+  &&['fileId','name','hash'].every(field=>!Object.hasOwn(editor.source,field)||typeof editor.source[field]==='string'&&editor.source[field].trim())
+  &&Array.isArray(editor.groups)&&editor.groups.every(validGroup),`B/L ${bill.billNumber}: Rincian editor Packing List tersimpan tidak valid. Perbaiki di editor.`,409);
+ const source={mode:editor.source.mode,...Object.fromEntries(['fileId','name','hash'].filter(field=>Object.hasOwn(editor.source,field)).map(field=>[field,editor.source[field]]))};
+ const sender=editor.sender,issues=[];
+ if(!sender?.trim())issues.push('Lengkapi pengirim.');
+ if(!editor.groups.length)issues.push('Isi kelompok kontainer dan rincian barang.');
+ const groups=editor.groups.map((group,index)=>{
+  const {recipient,containerNumber,seal,containerType}=group,items=group.items.map(({description,quantity,unit})=>({description,quantity,unit}));
+  const missing=[!recipient?.trim()?'penerima':null,!containerNumber?.trim()?'nomor kontainer':null,!seal?.trim()?'segel':null,!containerType?.trim()?'tipe kontainer':null,!items.length?'rincian barang':null,items.some(i=>!i.description?.trim())?'uraian barang':null,items.some(i=>i.quantity==null)?'jumlah barang':null,items.some(i=>!i.unit?.trim())?'satuan barang':null].filter(Boolean);
+  if(missing.length)issues.push(`Kelompok ${index+1}: lengkapi ${missing.join(', ')}.`);
+  return {recipient,containerNumber,seal,containerType,items};
+ });
+ const status=issues.length?'PARTIAL':'READY',recipient=groups[0]?.recipient??null;
+ const rows=groups.map((group,order)=>{
+  // An item owns its quantity and unit; no container/package total is inferred.
+  // The text projection also serves older preview and HTML print consumers.
+  const description=group.items.map(item=>[item.description,item.quantity==null?item.unit:`${item.quantity}${item.unit?.trim()?' '+item.unit:''}`].filter(value=>value?.trim()).join(' | ')).filter(Boolean).join('\n')||null;
+  return {key:`${bill.id}:EDITOR:${order}`,number:group.containerNumber,seal:group.seal,size:null,containerType:group.containerType,items:group.items,sourceDescription:description,description,quantity:null,unit:null,sourceType:'PACKING_EDITOR',sourceStatus:status,sourceWarnings:[],sender,recipient:group.recipient,recipients:[{name:group.recipient,quantity:null,unit:null}],sources:[{id:source.fileId??null,billId:bill.id,billNumber:bill.billNumber,name:source.name??null,sourceHash:source.hash??null,category:'PACKING_EDITOR',mode:source.mode,revision:editor.revision,groups:[group]}],notes:null,order};
+ });
+ return {billId:bill.id,billNumber:bill.billNumber,version:bill.version,editorRevision:editor.revision,sourceFileId:source.fileId??null,sourceHash:source.hash??null,sourceDocument:{revision:editor.revision,source,sender,groups,status,issues},sourceSender:sender,sourceRecipient:recipient,sender,recipient,order:index,rows};
+}
+module.exports={review,row,documentRecord,editorRecord,hasEditor,hasPartnerMetadata,partnerFiles,linkedSources};
