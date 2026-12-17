@@ -370,7 +370,8 @@ async function save(db, user, id, body) {
     }
     if(previewHash && preflight.hash!==previewHash)throw sourceRetry('File sumber PL berubah setelah dibaca. Baca ulang atau pilih sumber lain.');
   }
-  return transaction(async tx => {
+  const run = db?.$transaction ? work => db.$transaction(work, {isolationLevel:'Serializable',timeout:20000}) : transaction;
+  return run(async tx => {
     const bill = await guard(tx, id, version);
     let file, session, hash, numbers = [];
     if (sessionId) {

@@ -63,7 +63,7 @@ test('authenticated manual PDF endpoint uses staged upload coordinator, ignores 
   '../services/jpt':{STAFF:['ADMIN'],fail,route:fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next)},
   '../services/driverOperations':{},'../services/journeys':{},'../services/journeyLifecycle':{},
   '../services/jobFiles':{uploadAny:(req,res,next)=>{calls.push('upload');req.file=file;next();}},
-  '../services/journeyManualEntry':{},'../services/driverDispatch':{},
+  '../services/journeyManualEntry':{},'../services/driverDispatch':{},'../services/savedShipmentEditor':{},
   '../middleware/rateLimiter':{uploadLimiter:(req,res,next)=>next(),batchUploadLimiter:(req,res,next)=>next()},
   '../services/documentFilePurge':{prepareStagedUpload:async(upload,work)=>{assert.equal(upload,file);calls.push('coordinator');return work(db);}},
   '../services/documentBatch':{prepareManualEntryPdf:async(...args)=>{assert.deepEqual(args,[db,actor,file]);calls.push('manual');return data;}},

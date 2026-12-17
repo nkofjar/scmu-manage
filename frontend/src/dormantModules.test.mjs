@@ -25,7 +25,7 @@ export const retiredGroupTests = Object.freeze(['pages/JPT/financeView.test.mjs'
 
 // Preserve the historical per-B/L renderer contract independently from the new
 // shared-only toolbar report; it must not be reintroduced into that toolbar.
-const compatibilityOnlyModules = ['pages/Shipments/JourneyBillRecap.jsx'];
+const compatibilityOnlyModules = ['pages/Shipments/JourneyBillPacking.jsx', 'pages/Shipments/JourneyBillRecap.jsx'];
 
 const require = createRequire(import.meta.url);
 const {parse} = require('@babel/parser');
@@ -88,9 +88,10 @@ test('all production modules belong to the retained application, including liter
   assert.deepEqual(missing, [], 'Retained imports must resolve after module retirement');
   assert.deepEqual([...edges.keys()].filter(path => !reachable.has(path)).map(label).sort(), compatibilityOnlyModules, 'Only explicitly tested historical report compatibility may remain outside the active UI');
   const historicalReportTests=readFileSync(join(src,'pages/Shipments/revenueRead.interaction.test.mjs'),'utf8');
+  const legacyPackingTests=readFileSync(join(src,'../../scripts/test-journey-bill-packing.mjs'),'utf8');
   for(const path of compatibilityOnlyModules){
     assert(!reachable.has(join(src,path)), 'Historical B/L recap must not replace the shared-only toolbar report');
-    assert(historicalReportTests.includes('/src/'+path), 'Compatibility renderer retains its mounted financial regression');
+    assert((path.endsWith('JourneyBillPacking.jsx')?legacyPackingTests:historicalReportTests).includes('/src/'+path), 'Compatibility renderer retains its mounted regression');
   }
   for (const path of [...retiredProductionModules, ...retiredGroupTests]) assert.equal(existsSync(join(src, path)), false, `${path} must remain retired`);
   const operations=readFileSync(join(src,'pages/Shipments/DriverOperations.jsx'),'utf8');
@@ -156,6 +157,6 @@ test('shipment, B/L, packing, handovers, Bonrate history, documents, fleet and r
     'pages/BL/PartnerPackingSummary.jsx', 'pages/BL/internalPackingPrint.mjs',
     'pages/BL/partnerSummaryPrint.mjs', 'pages/BL/voyagePackingPrint.mjs',
     'pages/BL/OperationalCostTable.jsx', 'pages/Fleet/FleetDrivers.jsx', 'pages/BL/JPTTariffs.jsx',
-    'pages/Shipments/JourneySharedCostRecap.jsx', 'pages/Shipments/JourneyBillPacking.jsx', 'pages/Shipments/JourneyActivity.jsx', 'pages/BL/ShipmentTrashDialog.jsx',
+    'pages/Shipments/JourneySharedCostRecap.jsx', 'pages/Shipments/SavedShipmentEditor.jsx', 'pages/Shipments/JourneyActivity.jsx', 'pages/BL/ShipmentTrashDialog.jsx',
   ]) assert.ok(reachable.has(join(src, path)), `${path} must not be removed with dormant modules`);
 });

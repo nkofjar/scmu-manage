@@ -20,7 +20,7 @@ import './shipmentBatchWorkspace.css';
 import ManualShipmentEntry, { ManualShipmentFeedback, ManualShipmentPaper, ManualShipmentSummary, useManualShipmentSave, useShipmentDraftStore } from './ManualShipmentEntry';
 import { activeBillSource, applyBillSource, applyPackingSource, emptyManualShipment, hasManualShipment, hasPackingDraft, hasUnresolvedSource, manualShipmentUrl, packingSourceEndpoint, splitPending, stagedBillSource, stagedPackingSource } from './manualShipmentModel.mjs';
 import { localFingerprint } from './packingListEditorModel.mjs';
-import { useManualShipmentText } from './manualShipmentText.mjs';
+import { sourceProblemText, useManualShipmentText } from './manualShipmentText.mjs';
 
 const types = { BILL_OF_LADING: 'B/L', DELIVERY_ORDER: 'Delivery Order (DO)', POWER_OF_ATTORNEY: 'Surat kuasa', SUPPORTING: 'Dokumen pendukung', UNKNOWN: 'Tentukan jenis dokumen' };
 const labels = { vesselName: 'Nama kapal', voyageNumber: 'Nomor voyage', carrierName: 'Pelayaran', shipperName: 'Pengirim pada dokumen', consigneeName: 'Penerima pada dokumen', notifyPartyName: 'Notify party', portOfLoading: 'Pelabuhan asal', portOfDischarge: 'Pelabuhan tujuan', issueDate: 'Tanggal penerbitan B/L' };
@@ -350,6 +350,7 @@ function BatchTask({ onSaved, journey, createJourneys=false, onManual, autoOpen=
 }
 
 function Review({ row, queue, onNavigate, onDraft, journey, createJourneys, blOnly, onClose, onConfirm }) {
+  const text = useManualShipmentText();
   const { t } = useBL(), [value, setValue] = useState(()=>blOnly?{...row,detectedDocumentType:row.detectedDocumentType??row.documentType,documentType:'BILL_OF_LADING'}:row), [confirmed, setConfirmed] = useState(false), [panel, setPanel] = useState('form');
   const index=queue.findIndex(item=>item.key===row.key);
   const [dirty,setDirty]=useState(false),[pending,setPending]=useState(null);
@@ -428,7 +429,7 @@ function Review({ row, queue, onNavigate, onDraft, journey, createJourneys, blOn
         {blocked && <p role="alert" className="text-sm text-amber-500">{t('Periksa nomor tujuan yang ambigu atau pengiriman yang hanya baca.')}</p>}
         <div className="grid sm:grid-cols-2 gap-3"><label className="block text-sm">{t('Nomor dokumen')}<input aria-label={t('Nomor dokumen')} className="input-field" value={value.documentNumber || ''} maxLength={100} onChange={event => change({ documentNumber: event.target.value })} /></label><label className="block text-sm">{t('Tanggal dokumen')}<input aria-label={t('Tanggal dokumen')} type="date" className="input-field" value={value.documentDate?.slice(0, 10) || ''} onChange={event => change({ documentDate: event.target.value })} /></label></div>
       </>}
-      <details><summary className="cursor-pointer text-sm">{t('Catatan pembacaan sumber')}</summary>{value.warnings?.map(warning => <p className="text-xs text-zinc-500 mt-2" key={warning}>{warning}</p>)}</details>
+      {sourceProblemText('PDF', value.warnings) && <p role="status" data-source-problem className="text-sm">{text(sourceProblemText('PDF', value.warnings))}</p>}
       <label className="flex gap-2 text-sm"><input type="checkbox" disabled={!valid} checked={confirmed} onChange={event => {if(!current()||guard.pending)return;guard.revision++;guard.confirmed=event.target.checked;setConfirmed(event.target.checked);}} />{t(attach ? 'Saya telah memeriksa file asli dan menyetujui penambahan file ke pengiriman yang ditampilkan.' : blOnly?'Saya telah memeriksa isian dan nomor B/L terhadap file asli.':'Saya telah memeriksa jenis dokumen, isian, dan nomor B/L tujuan terhadap file asli.')}</label>
       </section>
     </div>

@@ -8,11 +8,11 @@ import { editorPaper, emptyGroup, emptyItem } from './packingListEditorModel.mjs
 import {
   activeBillSource, activePacking, applyBillSource, billPaperDraft, billSourceConflicts, canAttachBillSource, changeActivePacking, changeBillPacking, detachBillSource, emptyManualBill, emptyManualPacking,
   hasPackingToSave, hasUnresolvedSource, manualBillFields, manualEntryEndpoint,
-  manualGroupFields, manualItemFields, manualJourneyFields, manualShipmentPayload, unifiedBillPacking, packingFromBill,
+  manualGroupFields, manualItemFields, manualJourneyFields, manualShipmentPayload, unifiedBillPacking,
   manualShipmentUrl, manualShipmentTooLarge, maxManualBills, maxManualShipmentBytes,
   isShipmentUuid, manualSourceUnavailable, recoverUnavailableSources, splitPdfSourceEndpoint, splitPending, stagedBillSource, verifiedManualReceipt,
 } from './manualShipmentModel.mjs';
-import { useManualShipmentText } from './manualShipmentText.mjs';
+import { sourceProblemText, useManualShipmentText } from './manualShipmentText.mjs';
 import { createShipmentDraftStore } from './shipmentSourceLedger.mjs';
 
 // Own uncommitted forms and the exact sent command for the authenticated tab,
@@ -147,12 +147,11 @@ function EntryField({ name, spec, value, onChange, inputMode, t }) {
   </label>;
 }
 
-function ManualPackingFields({ draft, onChange, operational = false, t }) {
+export function ManualPackingFields({ draft, onChange, operational = false, t }) {
   const field = (key, value, change) => <EntryField key={key} name={key} spec={packingLabels[key]} value={value} onChange={change} t={t} inputMode={key === 'quantity' ? 'decimal' : undefined}/>;
   const updateGroup = (index, update) => onChange({ ...draft, groups: updateAt(draft.groups, index, update) });
   const groupCount = draft.groups.length, itemCount = draft.groups.reduce((count, group) => count + group.items.length, 0);
   return <>
-    <p className="shipment-batch__muted">{t(operational ? 'Koreksi identitas kontainer B/L di sini, lalu isi barang di bawahnya. Nomor yang diketik manual juga dicatat sebagai kontainer B/L.' : 'Rincian Excel berdiri sendiri. Perubahan di sini tidak mengubah kontainer B/L.')}</p>
     {field('sender', draft.sender, sender => onChange({ ...draft, sender }))}
     {draft.groups.map((group, groupIndex) => <div className="shipment-manual__box" key={groupIndex}>
       <div className="shipment-manual__header"><h5>{t('Kelompok penerima / kontainer')} {groupIndex + 1}</h5>
@@ -212,7 +211,7 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
     return () => { mounted.current = false; consent.current = null; };
   }, []);
   const source = activeBillSource(row), hasPacking = hasPackingToSave(row);
-  const packing = activePacking(row), pdfPacking = packingFromBill(row);
+  const packing = activePacking(row);
   const billPacking = unifiedBillPacking(row);
   const [showPdfPacking, setShowPdfPacking] = useState(false);
   const storeSelection = store.get().selection;
@@ -271,12 +270,12 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
             onSplit={documents => replaceSplit(store, row.key, source.id, storeSelection, documents)}/>}
         </div>
         {splitLocked ? <p role="status">{t('Selesaikan pemeriksaan hasil pemisahan sebelum menyimpan.')}</p> : <>
-          <p role="status">{t(canAttachBillSource(row) ? 'PDF asli akan dilampirkan saat disimpan. Hasil baca hanya mengisi kolom yang kosong.' :
+          {!canAttachBillSource(row) && <p role="status">{t(
             source.requiresBillSplit ? 'PDF memuat beberapa nomor B/L. Pisahkan untuk melampirkannya; isian manual dapat disimpan tanpa PDF ini.' :
             billSourceConflicts(row) ? 'Nomor B/L pada PDF berbeda dari isian. Simpan tetap tersedia tanpa melampirkan PDF ini.' :
-            'PDF ini tidak dapat digunakan sebagai sumber B/L. File tidak dilampirkan; isian manual tetap dapat disimpan.')}</p>
-          {row.blImportNotice && <p role="status" data-bl-import-notice>{t(row.blImportNotice)}</p>}
-          {source.warnings.length > 0 && <details><summary>{t('Catatan pembacaan sumber')}</summary>{source.warnings.map((warning, index) => <p key={index}>{t(warning)}</p>)}</details>}
+            'PDF ini tidak dapat digunakan sebagai sumber B/L. File tidak dilampirkan; isian manual tetap dapat disimpan.')}</p>}
+          {row.blImportNotice && <p role="status" data-bl-import-notice>{t('Isian lama dipertahankan; rincian PDF baru belum diterapkan.')}</p>}
+          {sourceProblemText('PDF', source.warnings) && <p role="status" data-source-problem>{t(sourceProblemText('PDF', source.warnings))}</p>}
           <Button type="button" size="sm" variant="secondary" disabled={disabled || busy} onClick={() => {
             if (canAttachBillSource(row)) request('Lepas file B/L dari draf tanpa menghapus isian?', detachBill);
             else detachBill();
@@ -291,13 +290,11 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
       {row.packingError && <p role="alert">{t(row.packingError)}</p>}
       {row.packingSource && <div data-unified-packing-source>
         <p role="status" className="break-all">{t('Sumber Excel')}: {row.packingSource.name}</p>
-        <p>{t('Excel asli akan dilampirkan saat disimpan. Hasil baca hanya mengisi kolom yang kosong.')}</p>
         <ExcelOriginal source={row.packingSource} current={current} t={t}/>
-        {row.packingSource.issues.length > 0 && <details><summary>{t('Catatan pembacaan sumber')}</summary><ul>{row.packingSource.issues.map((issue, index) => <li key={index}>{t(issue)}</li>)}</ul></details>}
+        {sourceProblemText('EXCEL', row.packingSource.issues) && <p role="status" data-source-problem>{t(sourceProblemText('EXCEL', row.packingSource.issues))}</p>}
         <Button type="button" size="sm" variant="secondary" disabled={locked || busy} onClick={() =>
           request('Lepas file Excel dari draf tanpa menghapus isian?', () => update(bill => ({...bill, packingSource:null})))}>{t('Lepas file Excel')}</Button>
       </div>}
-      {pdfPacking && !row.excelPacking && hasPacking && <p role="status" className="shipment-batch__muted">{t('Rincian dari PDF B/L masuk sebagai draf. Koreksi dan lengkapi kolom yang masih kosong.')}</p>}
       <fieldset className="shipment-manual" disabled={locked}>
         <ManualPackingFields draft={packing ?? emptyManualPacking()} onChange={changePacking} operational={!row.excelPacking} t={t}/>
         {hasPacking && <Button variant="secondary" type="button" size="sm" disabled={busy} onClick={() =>
@@ -307,7 +304,6 @@ function SourceFiles({ row, setRow, chooseFile, changePacking, onPreview, store,
       </fieldset>
       {row.excelPacking && <details open={showPdfPacking} onToggle={event => setShowPdfPacking(event.currentTarget.open)}>
         <summary>{t('Kontainer B/L / manual (terpisah dari Excel)')}</summary>
-        <p>{t('Kontainer dan rincian B/L / manual tidak digabungkan atau dicocokkan dengan Excel.')}</p>
         {showPdfPacking && <fieldset className="shipment-manual" data-unified-pdf-packing disabled={locked}>
           <ManualPackingFields draft={billPacking} onChange={draft => setRow(bill => changeBillPacking(bill,draft))} operational t={t}/>
         </fieldset>}
@@ -401,7 +397,6 @@ export default function ManualShipmentEntry({ draft, selected, onChange, onSelec
     <fieldset disabled={disabled || save.locked} className="shipment-manual">
       <section className="shipment-manual__box">
         <h4>{t('Data perjalanan')}</h4>
-        <p className="shipment-batch__muted">{t('Isi data perjalanan satu kali. B/L dan Packing List boleh ditambahkan sekarang atau nanti.')}</p>
         <div className="shipment-manual__grid">{Object.entries(manualJourneyFields).map(([key, spec]) => <EntryField key={key} name={key} spec={spec} value={draft.journey[key]} t={t}
           onChange={value => onChange(current => ({ ...current, journey: { ...current.journey, [key]: value } }))}/>)}</div>
       </section>
@@ -412,7 +407,6 @@ export default function ManualShipmentEntry({ draft, selected, onChange, onSelec
         </div> : <p className="shipment-batch__muted">{t('Belum ada B/L. Pengiriman dapat disimpan tanpa B/L.')}</p>}
         {row && <div className="shipment-manual__box" key={row.key} data-unified-bill>
           <h5>{t('Data B/L')}</h5>
-          <p className="shipment-batch__muted">{t('Isi kolom ini langsung atau gunakan hasil baca PDF. Nomor B/L boleh dilengkapi kemudian.')}</p>
           <SourceFiles row={row} setRow={setRow} changePacking={setPacking} store={store} onPreview={onPreview} disabled={disabled || save.locked} busy={sourceBusy} t={t}
             chooseFile={(kind,file) => onFile(kind,file,row,selection)}>
             <fieldset className="shipment-manual__grid" data-unified-bill-fields disabled={splitLocked}>{Object.entries(manualBillFields).filter(([key]) => key !== 'cargoDescription').map(([key, spec]) => <EntryField key={key} name={key} spec={spec} value={row.fields[key]} t={t}
@@ -431,7 +425,6 @@ export function ManualShipmentSummary({ draft }) {
   const pending = draft.bills.some(hasUnresolvedSource);
   return <div className="shipment-manual__save-meta" data-manual-save-summary>
     <strong>{draft.bills.length} B/L · {packingCount} Packing List</strong>
-    <p>{t('Simpan data sebagai catatan pengiriman. Tidak ada dokumen yang diterbitkan otomatis.')}</p>
     {pending && <p>{t('Tunggu pembacaan file atau selesaikan pemeriksaan hasil pemisahan.')}</p>}
   </div>;
 }

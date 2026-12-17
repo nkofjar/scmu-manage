@@ -24,7 +24,7 @@ try {
     ['/src/pages/Masters/DeliveryRoutes.jsx', ['Rute pengantaran', 'Tambah rute', 'Semua', 'Nonaktif'], ['Delivery route', 'Tambah rute', 'All', 'Inactive', 'Actions']],
     ['/src/pages/Masters/OperatingCosts.jsx', ['Jenis biaya operasional', 'Tambah jenis biaya operasional'], ['Operating cost type', 'Add operating cost type']],
     ['/src/pages/BL/JPTTariffs.jsx', ['Rute pengiriman', 'Tambah rute pengiriman', 'Jenis muatan', 'Satuan tarif'], ['Shipping routes', 'Add shipping route', 'Cargo type', 'Tariff unit']],
-    ['/src/pages/Login.jsx', ['Masuk', 'Alamat email', 'Akun demo'], ['Sign in', 'Email address', 'Demo credentials']],
+    ['/src/pages/Login.jsx', ['Masuk', 'Alamat email', 'SCMU Sistem Manajemen'], ['Masuk', 'Alamat email', 'SCMU Sistem Manajemen']],
     ['/src/components/Layout/Sidebar.jsx', ['Dasbor', 'Pengiriman', 'Kendaraan &amp; Sopir', 'Keluar'], ['Dashboard', 'Shipments', 'Vehicles &amp; Drivers', 'Logout']],
     ['/src/pages/Settings/SettingsPage.jsx', ['Bahasa tampilan', 'Kata Sandi Baru', 'Pengaturan'], ['Display language', 'New Password', 'Settings']],
     ['/src/pages/Users/UserManagement.jsx', ['Manajemen Pengguna', 'Tambah Pengguna'], ['User Management', 'Add User']],
@@ -37,7 +37,11 @@ try {
     for (const [language, texts] of [['id', idTexts], ['en', enTexts]]) {
       const html = render(React.createElement(Component), language);
       for (const text of texts) assert.ok(html.includes(text), `${module} [${language}] is missing ${text}`);
-      if (module.includes('Login') || module.includes('Settings')) {
+      if (module.includes('Login')) {
+        assert.ok(!html.includes('<select') && !html.includes('data-language-toggle'), 'Login has no language selector');
+        assert.ok(!html.includes('Akun demo') && !html.includes('Demo credentials'), 'Login has no demo-account box');
+      }
+      if (module.includes('Settings')) {
         const options = html.match(/<option\b[^>]*>/g) || [];
         assert.ok(options.some(option => option.includes(`value="${language}"`) && option.includes('selected=""')), `Selector should show ${language}`);
       }
@@ -60,9 +64,10 @@ try {
   store.set('scmu_user', JSON.stringify({ name: 'SCMU', role: 'SUPER_ADMIN' }));
   const { default: Login } = await server.ssrLoadModule('/src/pages/Login.jsx');
   store.set('scmu_language', 'en');
-  assert.ok(render(React.createElement(Login)).includes('Demo credentials'), 'Stored English preference should survive a new render');
+  assert.ok(render(React.createElement(Login)).includes('Alamat email'), 'Login stays Indonesian despite stored English preference');
+  assert.equal(store.get('scmu_language'), 'en', 'Login does not erase the language preference for the rest of the app');
   store.set('scmu_language', 'id');
-  assert.ok(render(React.createElement(Login)).includes('Akun demo'), 'Stored Indonesian preference should survive a new render');
+  assert.ok(render(React.createElement(Login)).includes('Alamat email'), 'Login stays Indonesian with stored Indonesian preference');
   assert.ok(render(React.createElement(StatusBadge, { status: 'IN_TRANSIT' }), 'id').includes('Dalam perjalanan'));
   assert.ok(render(React.createElement(StatusBadge, { status: 'IN_TRANSIT' }), 'en').includes('In transit'));
   console.log('PASS: Indonesian/English mounted shipments, fleet/drivers, delivery routes, operating costs, shipping routes, login, navigation, settings, users, selectors, status labels, and stored language preference.');

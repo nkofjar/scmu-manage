@@ -92,6 +92,8 @@ function syntheticApi() {
           const multiple=code==='split'||code==='multi';
           const row = { id:idFor(code+'-bl'), originalName:fileName, mimeType:file.type, documentType:code==='notbl'?'DELIVERY_ORDER':'BILL_OF_LADING', pageCount:multiple?2:1, ...(multiple?{requiresBillSplit:true}:{}) ,
             fields:{billNumber:'BL-'+code, shipperName:'PDF sender '+code, consigneeName:'PDF recipient '+code, vesselName:'Ignore vessel', voyageNumber:'Ignore voyage', portOfLoading:'Ignore origin', portOfDischarge:'Ignore destination', carrierName:'Ignore carrier', cargoGroups:[{description:'PDF cargo '+code}], containers:[{number:'PDF-CONTAINER-'+code, seal:'PDF-SEAL-'+code, containerType:'40HC', goodsDescription:code==='summary'?null:'Cargo detail '+code, sourceWeight:'850', sourceWeightUnit:'KG'}]},warnings:[],targets:[] };
+          if (code==='cancel') row.warnings=['Format Temas dikenali; periksa semua hasil pembacaan dengan dokumen asli sebelum konfirmasi.'];
+          if (code==='a') row.warnings=['Nomor segel berbeda untuk PDF-CONTAINER-a. Periksa sumber.','Kolom portOfDischarge belum terbaca. Lengkapi secara manual.'];
           if (code==='cancel-replacement') {row.fields.billNumber='BL-cancel';row.fields.containers=[{number:'PDF-CONTAINER-cancel',seal:'NEW-SOURCE-SEAL',goodsDescription:'New source cargo'}];}
           if (code==='manualcollision') {row.fields.billNumber='MANUAL-COLLISION';row.fields.containers=[{number:'MANUAL-ONE',seal:'PDF-SEAL',goodsDescription:'Do not merge PDF cargo'}];}
           if (code==='cargo') row.fields.containers.push({number:'PDF-SECOND-CONTAINER',size:'21',items:[{description:'Explicit cartons',packages:12,packageUnit:'BOX'}]});
@@ -100,7 +102,7 @@ function syntheticApi() {
         }
         const code=fileName.slice(10,-5), id=idFor('xl-'+code);
         const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
-        const result={sessionId:id,name:fileName,sourceHash:code==='wrong'?'a'.repeat(64):hash,draft:{sender:'Excel sender '+code,groups:[{recipient:'Excel recipient '+code,containerNumber:'EXCEL-CNTR-'+code,seal:null,containerType:'20GP',items:[{description:'Excel cargo '+code,quantity:3,unit:'BOX'}]}]},issues:['SYNTHETIC source issue']};
+        const result={sessionId:id,name:fileName,sourceHash:code==='wrong'?'a'.repeat(64):hash,draft:{sender:'Excel sender '+code,groups:[{recipient:'Excel recipient '+code,containerNumber:'EXCEL-CNTR-'+code,seal:null,containerType:'20GP',items:[{description:'Excel cargo '+code,quantity:3,unit:'BOX'}]}]},issues:code==='a'?['M3/TN values are not treated as CBM until the admin confirms the unit','Sheet1:12: incomplete item row; review the original document']:['M3/TN values are not treated as CBM until the admin confirms the unit']};
         if (['pda','xla'].includes(code)) {result.draft.groups[0].containerNumber='SHARED-CNTR';result.draft.groups[0].seal='EXCEL-SEAL';}
         if (code==='large') result.draft.groups[0].items=Array.from({length:120},()=>({description:'貨'.repeat(3000),quantity:3,unit:'BOX'}));
         if (code==='empty') result.draft={sender:null,groups:[]};
@@ -239,6 +241,22 @@ async function exercise(language) {
     await click(buttons.add);
     equal([...manual().querySelectorAll('[data-unified-bill-fields] [name]')].map(n=>n.name),['billNumber','shipperName','consigneeName'],'exact three B/L fields; cargo summary input retired');
     verify(!field('cargoDescription') && !manual().querySelector('[data-unified-bl-containers]'),'no extra summary input or duplicate operational panel');
+    const concise = () => {
+      const retired = [
+        tr('Catatan pembacaan sumber','Source reading notes'),
+        tr('Isi data perjalanan satu kali.','Enter the voyage details once.'),
+        tr('Isi kolom ini langsung','Enter the details directly'),
+        tr('Koreksi identitas kontainer B/L di sini','Correct the B/L container identity here'),
+        tr('Rincian Excel berdiri sendiri.','Excel details are independent.'),
+        tr('Kontainer dan rincian B/L / manual tidak digabungkan','B/L / manual containers and details are not merged'),
+        tr('PDF asli akan dilampirkan saat disimpan.','The original PDF will be attached when you save.'),
+        tr('Excel asli akan dilampirkan saat disimpan.','The original Excel file will be attached when you save.'),
+        tr('Rincian dari PDF B/L masuk sebagai draf.','Cargo details from the B/L PDF are a draft.'),
+        tr('Tidak ada dokumen yang diterbitkan otomatis.','No document is published automatically.'),
+      ];
+      verify(retired.every(text=>!dialog().textContent.includes(text)), 'routine source, prefill and publication prose is absent');
+    };
+    concise();
     const billSection = field('billNumber').closest('[data-unified-bill]');
     verify(['sender','recipient','description','quantity','unit','containerNumber'].every(key=>visible(field(key))&&!field(key).matches(':disabled')&&billSection.contains(field(key))),'B/L and editable cargo fields are available together immediately');
     verify(!button(tr('Isi B/L manual','Enter B/L manually'))&&!button(buttons.manual)&&!button(buttons.seed)&&!button(tr('Tambah Packing List','Add Packing List')),'no manual or packing activation buttons');
@@ -252,6 +270,8 @@ async function exercise(language) {
     dataFile(field('blFile'),'SYNTHETIC-cancel.pdf',true);
     await wait(()=>field('billNumber').value==='BL-cancel','first PDF fills the form');
     equal(field('description').value,'Cargo detail cancel','upload fills the actual Packing List input');
+    concise();
+    verify(!manual().querySelector('[data-bl-import-notice]')&&!manual().querySelector('[data-source-problem]'),'ordinary PDF import has no replacement or problem notice');
     const detach = tr('Lepas file B/L','Detach B/L file');
     await click(detach);await click(buttons.cancel);
     verify(field('blFile').disabled,'cancelling detach retains the original');
@@ -263,7 +283,8 @@ async function exercise(language) {
     equal([...manual().querySelectorAll('[name="containerNumber"]')].map(n=>n.value),['PDF-CONTAINER-cancel'],'new session does not append the equal-number original');
     equal([field('seal').value,field('description').value],['OPERATOR-RETAINED','Cargo detail cancel'],'replacement PDF cannot overwrite corrected operations or cargo');
     await original('SYNTHETIC-cancel-replacement.pdf');
-    verify(manual().querySelector('[data-bl-import-notice]').textContent.includes(tr('dipertahankan','retained')),'replacement guidance remains visible after original preview');
+    equal(manual().querySelector('[data-bl-import-notice]').textContent,tr('Isian lama dipertahankan; rincian PDF baru belum diterapkan.','Existing entries retained; new PDF details have not been applied.'),'replacement notice is short, conditional and translated');
+    concise();
     await click(tr('Kosongkan rincian barang','Clear cargo details'));await click(buttons.confirm);
     // Clearing cargo preserves the existing operational identity. Start a new
     // B/L rather than recycling a different PDF's retained operations.
@@ -290,6 +311,7 @@ async function exercise(language) {
     verify(packingCount()==='2 B/L · 2 Packing List'&&!button(buttons.save).disabled,'recognized single B/L and incomplete cargo can be saved without PDF review');
     verify(!button(buttons.reviewed)&&!button(buttons.useBL),'ordinary PDF review/confirmation buttons are absent');
     verify(!writes().some(c=>c.url===endpoint),'staging and previews do not create a shipment');
+    verify(visible(manual().querySelector('[data-unified-bl-source] [data-source-problem]')),'PDF conflict and incomplete extraction stay visible without opening diagnostics');
     await readPaper(['PDF sender a','Cargo detail a','PDF-CONTAINER-a','Fixture vessel','14 Oktober 2026'],['Ignore origin','Ignore destination','Independent B PL','PDF cargo a']);
     let releaseOriginal; state.originalGate=new Promise(resolve=>{releaseOriginal=resolve;});state.originalFailure=true;
     await click(buttons.original);await mobilePanel(buttons.data);
@@ -319,7 +341,10 @@ async function exercise(language) {
     verify(!manual().querySelector('[data-unified-packing-source]'),'Excel belongs to its own B/L');
     await chooseBill(1);await wait(()=>manual().querySelector('[data-unified-packing-source]'),'Excel source restored');
     verify(!button(buttons.apply)&&!button(tr('Lihat hasil Excel','Review Excel results')),'no routine review or Apply required for Excel');
-    verify(manual().querySelector('[data-unified-packing-source]').textContent.includes('SYNTHETIC source issue'),'Excel issues remain available');
+    concise();
+    const issueStatus=manual().querySelector('[data-unified-packing-source] [data-source-problem]');
+    verify(visible(issueStatus)&&issueStatus.textContent===tr('Ada bagian Excel belum terbaca atau tidak lengkap. Periksa file asli dan lengkapi isian.','Some Excel details are unreadable or incomplete. Check the original file and complete the entries.'),'actual partial Excel source has concise actionable status outside disclosure');
+    verify(!manual().textContent.includes('M3/TN values'),'routine parser diagnostics remain internal');
     const excelLink=await wait(()=>manual().querySelector('[data-unified-packing-source] a[download]'),'local Excel original');
     equal([excelLink.download,await (await fetch(excelLink.href)).text()],['SYNTHETIC-a.xlsx','offline excel bytes SYNTHETIC-a.xlsx'],'local Excel original bytes are scoped and untouched');
     equal([field('sender').value,field('description').value,field('containerNumber').value],['Excel sender a','Excel cargo a','EXCEL-CNTR-a'],'Excel never absorbs the PDF draft or edits to its source rows');
@@ -327,6 +352,7 @@ async function exercise(language) {
     verify(separate,'separate PDF cargo is discoverable');
     separate.click();
     const retainedPdf = await wait(()=>manual().querySelector('[data-unified-pdf-packing]'),'open separate PDF fallback');
+    concise();
     equal(['sender','description','containerNumber'].map(key=>retainedPdf.querySelector(`[name="${key}"]`).value),['Manual A PL','Manual A detail','PDF-CONTAINER-a'],'PDF corrections are retained with their original row');
     separate.click();await pause(35);
     const imported = [...manual().querySelectorAll('[name="description"]')].at(-1);
@@ -487,6 +513,7 @@ async function exercise(language) {
     await click(buttons.add);
     dataFile(field('packingFile'),'SYNTHETIC-keepx.xlsx',false);
     await wait(()=>field('description').value==='Excel cargo keepx','Excel fills editable PL directly');
+    verify(!manual().querySelector('[data-unified-packing-source] [data-source-problem]'),'routine-only Excel diagnostics do not create a problem notice');
     await fill('description','Corrected Excel data');
     dataFile(field('blFile'),'SYNTHETIC-keepx.pdf',true);
     await wait(()=>field('billNumber').value==='BL-keepx','PDF fills B/L beside existing Excel');

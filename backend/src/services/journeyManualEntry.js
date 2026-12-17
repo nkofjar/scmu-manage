@@ -1,7 +1,7 @@
 const { Prisma } = require('@prisma/client');
 const { isDeepStrictEqual } = require('node:util');
 const { digest } = require('./canonicalDigest');
-const { fail, text, STAFF } = require('./jpt');
+const { fail, text, STAFF, audit } = require('./jpt');
 const pdfSource = require('./manualEntryBillSource');
 const journeys = require('./journeys');
 const register = require('./blRegister');
@@ -333,4 +333,56 @@ function rejection(error) {
     ...(invalidSources ? {invalidSources} : {})}};
 }
 
-module.exports = {read,save,rejection,qualifyPdf};
+// Internal composition for the saved whole-journey editor. Normal public
+// create validation and actor/source proofs remain the sole write authority.
+async function prepareAppend(db,user,journey,bills) {
+  const fields=Object.fromEntries(JOURNEY.map(k=>[k,k==='origin'?(Object.hasOwn(journey,'origin')?journey.origin:journey.data?.origin):journey[k] instanceof Date?journey[k].toISOString():journey[k]]));
+  fail(Array.isArray(bills)&&bills.every(object),'Daftar B/L baru tidak valid.');
+  const entryKeys=bills.map(entry=>entry.clientKey);
+  fail(entryKeys.every(isUuid),'ID rincian B/L baru tidak valid.');
+  fail(new Set(entryKeys.map(k=>k.toLowerCase())).size===entryKeys.length,'ID rincian B/L baru harus unik.');
+  const entries=bills.map(({clientKey,...entry})=>entry);
+  const input=inputOf({operationId:require('node:crypto').randomUUID(),journey:fields,bills:entries},user);
+  input.entryKeys=entryKeys;
+  const proofs=new Map();
+  for(const entry of input.bills)if(entry.blSessionId)proofs.set(entry.blSessionId,await pdfSource.inspect(db,user,entry.blSessionId));
+  pdfSource.checkUnique([...proofs.values()]);
+  return {input,proofs};
+}
+async function appendPrepared(tx,user,journeyId,{input,proofs}) {
+  const journey=await journeys.get(tx,journeyId);journeys.mutable(journey);
+  fail(!(input.entryKeys||[]).some(key=>journey.bills.some(b=>b.registerData?.templateEntryKey?.toLowerCase()===key.toLowerCase())),'ID rincian B/L ini sudah digunakan. Muat ulang pengiriman.',409);
+  const sources=[];
+  // Resolve every source again before the first new graph write.
+  for(const entry of input.bills)sources.push({pdf:entry.blSessionId?await pdfSource.sameSource(tx,user,proofs.get(entry.blSessionId)):null,excel:entry.packingSessionId?await excelSource(tx,user,entry.packingSessionId):null});
+  const ids=[];
+  for(const [i,entry]of input.bills.entries()) {
+    const {bill,draft,normalized,blPackingDraft}=entry,{pdf,excel}=sources[i];
+    // Existing parents must take the normal assignment path. It acquires a
+    // blank identity and checks activeKey; reread it for every sibling append.
+    const parent=await journeys.get(tx,journeyId);journeys.mutable(parent);
+    const inherited={...bill,journeyId,vesselId:parent.vesselId??null,voyageId:parent.voyageId??null};
+    for(const [key,parentKey]of PARENT_FIELDS)if(!inherited[key])inherited[key]=parent[parentKey];
+    let created=await register.create(tx,user,inherited),bl=null;
+    if(pdf){bl=await pdfSource.attach(tx,user,created,pdf,normalized);created=bl.bill;}
+    if(blPackingDraft) {
+      const registerData={...created.registerData,...billPackingEvidence(bl,blPackingDraft)};
+      await tx.seaBill.update({where:{id:created.id},data:{registerData}});created={...created,registerData};
+    }
+    const pl=excel?await packing.saveManualEntryExcel(tx,user,created,draft,excel):null;
+    const editor=pl?.editor??(draft===null?null:await packing.saveManualDraft(tx,user,created,draft));
+    const current=await register.get(tx,created.id);
+    checkSaved(current.journeyId===journeyId&&current.jobId===created.jobId&&current.shipmentId===created.shipmentId&&current.documentId===created.documentId&&current.version===created.version+Number(Boolean(editor)));
+    if(editor)checkSaved(isDeepStrictEqual(current.registerData.packingEditor,editor)&&current.history.some(r=>r.action===packing.SAVED&&isDeepStrictEqual(r.snapshot.packingEditor,editor)));
+    const registerData={...current.registerData,templatePackingWorkingSet:excel?'INDEPENDENT':'BILL',...(input.entryKeys?.[i]?{templateEntryKey:input.entryKeys[i]}:{})};
+    const patched=await tx.seaBill.updateMany({where:{id:current.id,version:current.version},data:{registerData,version:{increment:1}}});
+    checkSaved(patched.count===1);
+    const saved=await register.get(tx,current.id);
+    checkSaved(isDeepStrictEqual(saved.registerData,registerData));
+    await tx.seaBillRevision.create({data:{billId:current.id,version:saved.version,action:'TEMPLATE_BILL_DETAILS_UPDATED',createdById:user.id,snapshot:{registerData}}});
+    await audit(tx,user,'TEMPLATE_BILL_DETAILS_UPDATED','JobOrder',current.jobId,{seaBillId:current.id});
+    ids.push(current.id);
+  }
+  return ids;
+}
+module.exports = {read,save,rejection,qualifyPdf,inputDraft,prepareAppend,appendPrepared};

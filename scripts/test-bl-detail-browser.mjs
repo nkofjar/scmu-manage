@@ -29,6 +29,8 @@ import {MemoryRouter,Routes,Route,useLocation} from 'react-router-dom';
 import {LanguageProvider} from '/src/i18n/LanguageContext.jsx';
 import BLWorkspace from '/src/pages/BL/BLWorkspace.jsx';
 import JourneyDetail from '/src/pages/Shipments/JourneyDetail.jsx';
+import {JourneyDeadlines} from '/src/pages/Shipments/JourneyDeadlines.jsx';
+// Keep the legacy schedule business regression independent of retired voyage navigation.
 import {AuthProvider} from '/src/context/AuthContext.jsx';
 import RegisterForm from '/src/pages/BL/RegisterForm.jsx';
 import api from '/src/api/client.js';
@@ -64,7 +66,7 @@ const editor=route==='create'||route==='edit',linkedPacking=['packing','unloadin
 const initialTab=route==='packing-archived'?'packing':route==='standalone-packing'?'summary':route;
 function RouteProbe(){const current=useLocation();return <output hidden data-fixture-location={current.pathname+current.search}/>;}
 // The destination is a sentinel: full routed packing-dialog coverage belongs to the hierarchy harness.
-createRoot(document.getElementById('root')).render(<LanguageProvider initialLanguage={params.get('language')||'id'}><AuthProvider><MemoryRouter initialEntries={[route==='journey'?'/shipments/j':'/bl-register/browser?tab='+initialTab]}><RouteProbe/><main style={{padding:24,minWidth:0}}>{editor?<RegisterForm initial={route==='edit'?{...bill,notes:'LEGACY-NOTES',grossWeightKg:0,register:{...bill.register,quantity20:0,quantity21:7,quantity40:2,cargoDescription:'LEGACY-CARGO',documentPolicy:'BL_AND_PACKING',includeInPackingHeader:false}}:undefined}/>:<Routes><Route path="/bl-register/:id" element={<BLWorkspace bill={bill}/>}/><Route path="/shipments/:id" element={route==='journey'?<JourneyDetail/>:<div data-legacy-packing-destination/>}/></Routes>}</main></MemoryRouter></AuthProvider></LanguageProvider>);
+createRoot(document.getElementById('root')).render(<LanguageProvider initialLanguage={params.get('language')||'id'}><AuthProvider><MemoryRouter initialEntries={[route==='journey'?'/shipments/j':'/bl-register/browser?tab='+initialTab]}><RouteProbe/><main style={{padding:24,minWidth:0}}>{editor?<RegisterForm initial={route==='edit'?{...bill,notes:'LEGACY-NOTES',grossWeightKg:0,register:{...bill.register,quantity20:0,quantity21:7,quantity40:2,cargoDescription:'LEGACY-CARGO',documentPolicy:'BL_AND_PACKING',includeInPackingHeader:false}}:undefined}/>:<Routes><Route path="/bl-register/:id" element={<BLWorkspace bill={bill}/>}/><Route path="/shipments/:id" element={route==='journey'?<JourneyDeadlines journeyId="j"/>:<div data-legacy-packing-destination/>}/></Routes>}</main></MemoryRouter></AuthProvider></LanguageProvider>);
 const wait=async fn=>{for(let i=0;i<160;i++){if(fn())return;await new Promise(r=>setTimeout(r,50));}throw Error('Timed out waiting for browser UI');};
 const click=label=>{const element=[...document.querySelectorAll('button,summary')].find(e=>label instanceof RegExp?label.test(e.textContent.trim()):e.textContent.trim()===label);if(!element)throw Error('Missing action '+label);element.click();};
 const checks=[];

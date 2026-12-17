@@ -46,6 +46,16 @@ router.get('/export.xlsx',route(async(req,res)=>{
 }));
 router.get('/dashboard',route(async(req,res)=>res.json(await transaction(tx=>require('../services/journeyOverview').dashboard(tx)))));
 router.get('/driver-options',route(async(req,res)=>res.json(await require('../services/driverIdentity').options(prisma))));
+const templateEditor=require('../services/savedShipmentEditor');
+router.get('/:id/template-editor',route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ return res.json(await templateEditor.read(prisma,req.params.id,req.query));
+}));
+router.put('/:id/template-editor',route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ try{return res.json(await templateEditor.save(prisma,req.user,req.params.id,req.body));}
+ catch(error){if(!error.templateEditorRejected)throw error;return res.status(error.status).json({message:error.message,templateEditorRejected:true});}
+}));
 router.get('/:id',route(async(req,res)=>res.json(service.present(await service.get(prisma,req.params.id)))));
 router.put('/:id',route(async(req,res)=>res.json(await transaction(tx=>service.save(tx,req.user,req.params.id,req.body)))));
 router.get('/:id/deadlines',route(async(req,res)=>res.json(await service.deadlines(prisma,req.params.id))));

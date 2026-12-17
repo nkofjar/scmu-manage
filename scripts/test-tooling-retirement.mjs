@@ -76,6 +76,7 @@ function loadRouter(relative) {
     '../services/driverOperations': forbidden,
     '../services/journeys': forbidden,
     '../services/journeyManualEntry': forbidden,
+    '../services/savedShipmentEditor': forbidden,
     '../services/journeyLifecycle': forbidden,
     '../services/jobFiles': forbidden,
     '../services/driverDispatch': forbidden,

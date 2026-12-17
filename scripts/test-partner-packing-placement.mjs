@@ -25,42 +25,37 @@ function assertOpeningBinding(text,component,prop,identifier){
   assert.equal(callbacks[0].value.expression.name,identifier);
  }
 }
-const assertEditorReload=text=>assertOpeningBinding(text,'JourneyPackingEditor','onChanged','reload');
-test('parent refresh contract accepts an arrow callback before onChanged',()=>{
- assertEditorReload('<JourneyPackingEditor onReview={bill=>{review(bill);}} onChanged={reload}/>');
- assertEditorReload('<JourneyPackingEditor\n onChanged = { reload }\n onReview={bill=>review(bill)}/>');
+const assertEditorReload=text=>assertOpeningBinding(text,'SavedShipmentEditor','onSaved','reload');
+test('parent refresh contract accepts an arrow callback before onSaved',()=>{
+ assertEditorReload('<SavedShipmentEditor onReview={bill=>{review(bill);}} onSaved={reload}/>');
+ assertEditorReload('<SavedShipmentEditor\n onSaved = { reload }\n onReview={bill=>review(bill)}/>');
 });
 test('parent refresh contract rejects absent or incorrect bindings without borrowing neighboring props',()=>{
  for(const text of [
-  '<JourneyCosts onChanged={reload}/>',
-  '<JourneyPackingEditor/>',
-  '<JourneyPackingEditor onChanged={wrong}/>',
-  '<JourneyPackingEditor onChanged={()=>reload()}/>',
-  '<><JourneyPackingEditor/><JourneyCosts onChanged={reload}/></>',
-  '<JourneyPackingEditor><Child onChanged={reload}/></JourneyPackingEditor>',
-  '<JourneyPackingEditor onReview={()=>({onChanged:reload})}/>',
-  '<JourneyPackingEditor hint="onChanged={reload}"/>',
-  '<JourneyPackingEditorExtra onChanged={reload}/>',
-  '<><JourneyPackingEditor onChanged={reload}/><JourneyPackingEditor onChanged={wrong}/></>',
+  '<JourneyCosts onSaved={reload}/>',
+  '<SavedShipmentEditor/>',
+  '<SavedShipmentEditor onSaved={wrong}/>',
+  '<SavedShipmentEditor onSaved={()=>reload()}/>',
+  '<><SavedShipmentEditor/><JourneyCosts onSaved={reload}/></>',
+  '<SavedShipmentEditor><Child onSaved={reload}/></SavedShipmentEditor>',
+  '<SavedShipmentEditor onReview={()=>({onSaved:reload})}/>',
+  '<SavedShipmentEditor hint="onSaved={reload}"/>',
+  '<SavedShipmentEditorExtra onSaved={reload}/>',
+  '<><SavedShipmentEditor onSaved={reload}/><SavedShipmentEditor onSaved={wrong}/></>',
  ])assert.throws(()=>assertEditorReload(text),assert.AssertionError,text);
 });
 const source=await readFile(new URL('../frontend/src/pages/Shipments/JourneyDetail.jsx',import.meta.url),'utf8');
-const cell=source.slice(source.indexOf("{key:'packing',label:'Packing List'"),source.indexOf("{key:'deliveryOrder'"));
-test('B/L table contains an editor entry, not legacy attachment controls',()=>{
- assert.match(cell,/<PackingListCell bill=\{b\} onOpen=\{onEditPacking\}/);
- assert.doesNotMatch(source,/PartnerPackingUpload|Upload PL mitra/);
+test('journey B/L table has no Packing List column or legacy source controls',()=>{
+ assert.doesNotMatch(source,/key:'packing',label:'Packing List'|PackingListCell|PartnerPackingUpload|Upload PL mitra/);
  assertEditorReload(source);
- const editor=readFile(new URL('../frontend/src/pages/Shipments/JourneyPackingEditor.jsx',import.meta.url),'utf8');
- return editor.then(text=>{
-  assert.match(text,/<PackingListEditor[\s\S]*renderLegacy=\{paused=><details[\s\S]*<PartnerPackingUpload/);
-  assertOpeningBinding(text,'PartnerPackingUpload','onChanged','notifyLegacy');
- });
 });
-test('legacy selected-B/L manager remains available by its existing URL',()=>{
- assert.match(source,/packingAvailable&&<JourneyBillPacking/);
+test('legacy selected-B/L URL resolves only through active scoped saved editor',()=>{
+ assert.match(source,/packingAvailable=!!packingBill&&!readonly&&activeBills.some\(b=>b.id===packingBill\)/);
+ assert.match(source,/shownEditor=editor\|\|\(packingAvailable\?\{billId:packingBill\}:null\)/);
+ assert.doesNotMatch(source,/<JourneyBillPacking/);
 });
-test('primary B/L packing editor and voyage correction share the selected B/L opening path',()=>{
- assert.match(source,/onOpen\(bill\.id\)/,'Editor must open the exact row, not the journey or sibling');
+test('voyage correction and exact row both use saved shipment template',()=>{
+ assert.match(source,/onReview=\{bill=>openEditor\(bill.id\)\}/);
  assertOpeningBinding(source,'ShipmentPackingDialog','onEditBill','openPackingEditor');
- assertOpeningBinding(source,'JourneyPackingEditor','billId','editorBillId');
+ assert.match(source,/<SavedShipmentEditor[^>]*journeyId=\{id\}[^>]*billId=\{shownEditor.billId\}/);
 });

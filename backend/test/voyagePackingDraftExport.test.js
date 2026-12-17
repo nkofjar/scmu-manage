@@ -117,6 +117,16 @@ test('draft export reopens an unchanged long B/L description and keeps exact sco
  assert.deepEqual(f.writes,[]);
 });
 
+test('complete read-only download rebuilds workbook without publication or archive writes',async t=>{
+ const f=fixture(t,{draft:false}),before=structuredClone(f.journey);
+ const {data}=await post(preview,{...f.body,allowDraft:true});assert.equal(data.draft,false);
+ const result=await post(download,workbookPayload(data,service.configOf(data))),book=await reopen(result.buffer);
+ assert.deepEqual(result.headers,{type:mime,filename:'PL_UJI_12.xlsx'});
+ assert.doesNotMatch(book.getWorksheet('Packing List Kapal').getCell('A1').value,/^DRAF/);
+ assert.deepEqual(f.journey,before);assert.deepEqual(f.writes,[]);
+ await assert.rejects(post(download,{...f.body,fingerprint:'stale'}),{status:409});
+});
+
 test('final archive rereads complete long cargo and exact scope without permitting long user overrides',async t=>{
  const f=fixture(t,{draft:false});longValueFrom(f);editor(f.bills[1]);
  const {data}=await post(preview,{...f.body,allowDraft:true});assert.equal(data.draft,false);
@@ -194,11 +204,12 @@ test('draft XLSX rebuilds the preview, labels the print sheet and filename, and 
  await assert.rejects(post(download,payload),e=>e.status===409&&/pratinjau ulang/i.test(e.message));
 });
 
-test('a complete opt-in preview has the legacy final fingerprint and cannot use draft export',async t=>{
+test('a complete opt-in preview retains the legacy fingerprint and supports read-only export',async t=>{
  const f=fixture(t,{draft:false});
  const {data:legacy}=await post(preview,f.body),{data}=await post(preview,{...f.body,allowDraft:true});
  assert.equal(data.draft,false);assert.deepEqual(data,legacy);
- await assert.rejects(post(download,{...f.body,fingerprint:data.fingerprint}),e=>e.status===409&&/draf/i.test(e.message));
+ const result=await post(download,{...f.body,fingerprint:data.fingerprint});
+ assert.ok(result.buffer.length>0);assert.equal(result.headers.filename,'PL_UJI_12.xlsx');
  assert.deepEqual(f.writes,[]);
 });
 

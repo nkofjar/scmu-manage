@@ -1,20 +1,38 @@
-import { useLanguage } from '../i18n/LanguageContext';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, AlertCircle } from 'lucide-react';
-import Brand from '../components/common/Brand';
-import LanguageSwitcher from '../components/common/LanguageSwitcher';
+import { translate } from '../i18n/translations.mjs';
 import { retryAfterSeconds } from '../api/retryAfter.mjs';
 
+// Login is Indonesian without changing the saved language used inside the app.
+const tr = (key, values) => translate('id', key, values);
+
+function LoginBrand() {
+  return (
+    <div className="flex items-center gap-4" aria-label="SCMU Sistem Manajemen">
+      <img
+        src="/scmu-logo.svg?v=20261020"
+        alt="Logo PT. SCMU"
+        width={80}
+        height={95}
+        className="flex-shrink-0 object-contain select-none"
+      />
+      <p className="font-display text-2xl font-bold text-zinc-100 leading-snug">SCMU Sistem Manajemen</p>
+    </div>
+  );
+}
+
 export default function Login() {
-  const { t: tr } = useLanguage();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [retryAfter, setRetryAfter] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const pending = useRef(false);
   const { login, loading } = useAuth();
   const navigate = useNavigate();
+  const busy = loading || submitting;
 
   useEffect(() => {
     if (retryAfter <= 0) return;
@@ -24,7 +42,9 @@ export default function Login() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (loading || retryAfter > 0) return;
+    if (pending.current || loading || retryAfter > 0) return;
+    pending.current = true;
+    setSubmitting(true);
     setError('');
     try {
       await login(email, password);
@@ -32,63 +52,37 @@ export default function Login() {
     } catch (err) {
       setError(err.response?.data?.message || 'Login failed. Please check your credentials.');
       if (err.response?.status === 429) setRetryAfter(retryAfterSeconds(err.response.headers?.['retry-after']));
+    } finally {
+      pending.current = false;
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 flex">
-      {/* Left panel */}
-      <div className="flex-1 hidden lg:flex flex-col justify-between p-12 bg-zinc-900 border-r border-zinc-800 relative overflow-hidden">
-        {/* Grid pattern */}
-        <div className="absolute inset-0 opacity-5"
-          style={{ backgroundImage: 'linear-gradient(#2563EB 1px, transparent 1px), linear-gradient(90deg, #2563EB 1px, transparent 1px)', backgroundSize: '40px 40px' }} />
-
-        <div className="relative">
-          <Brand large />
-        </div>
-
-        <div className="relative space-y-6">
-          <div>
-            <h2 className="font-display text-5xl font-bold text-zinc-100 leading-tight"> {tr("Your freight.")}<br />
-              <span className="text-brand-400">{tr("Fully synced.")}</span>
-            </h2>
-            <p className="text-zinc-400 text-lg mt-4 max-w-sm leading-relaxed"> {tr("Internal SCMU logistics management. Manage RFQs, track shipments, and reconcile invoices — all in one place.")} </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 max-w-sm">
-            {['RFQ Indenting', 'Live Tracking', 'Fleet Management', 'Invoice Reconciliation'].map((f) => (
-              <div key={f} className="flex items-center gap-2 text-sm text-zinc-400">
-                <div className="w-1.5 h-1.5 rounded-full bg-brand-400" />
-                {tr(f)}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <p className="relative text-zinc-500 text-sm">© 2026 SCMU</p>
+    <div lang="id" className="min-h-screen bg-zinc-950 flex">
+      <div className="flex-1 hidden lg:flex items-center justify-center p-12 bg-zinc-900 border-r border-zinc-800">
+        <LoginBrand />
       </div>
 
-      {/* Right panel */}
-      <div className="flex-1 flex items-center justify-center p-8">
+      <div className="flex-1 flex items-center justify-center px-6 py-10 sm:p-8">
         <div className="w-full max-w-sm">
-          <div className="mb-8"><LanguageSwitcher /></div>
-          <div className="lg:hidden mb-8">
-            <Brand large />
+          <div className="lg:hidden mb-10">
+            <LoginBrand />
           </div>
 
-          <h1 className="font-display text-2xl font-bold text-zinc-100 mb-1">{tr("Sign in")}</h1>
-          <p className="text-zinc-400 text-sm mb-8">{tr("Access your logistics dashboard")}</p>
+          <h1 className="font-display text-2xl font-bold text-zinc-100 mb-1">Masuk</h1>
+          <p className="text-zinc-400 text-sm mb-8">Akses dasbor logistik Anda</p>
 
           {error && (
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-sm mb-6">
-              <AlertCircle size={16} className="flex-shrink-0" />
+            <div role="alert" className="flex items-center gap-2 p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-sm mb-6">
+              <AlertCircle size={16} className="flex-shrink-0" aria-hidden="true" />
               {tr(error)}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label htmlFor="email" className="block text-sm font-medium text-zinc-300 mb-1.5">{tr("Email address")}</label>
+              <label htmlFor="email" className="block text-sm font-medium text-zinc-300 mb-1.5">Alamat email</label>
               <input
                 id="email"
                 type="email"
@@ -96,14 +90,14 @@ export default function Login() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="input-field"
-                placeholder="admin@scmu.local"
+                placeholder="nama@perusahaan.com"
                 required
                 autoFocus
               />
             </div>
 
             <div>
-              <label htmlFor="password" className="block text-sm font-medium text-zinc-300 mb-1.5">{tr("Password")}</label>
+              <label htmlFor="password" className="block text-sm font-medium text-zinc-300 mb-1.5">Kata sandi</label>
               <input
                 id="password"
                 type="password"
@@ -118,30 +112,18 @@ export default function Login() {
 
             <button
               type="submit"
-              disabled={loading || retryAfter > 0}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-brand-500 text-white font-semibold rounded-lg hover:bg-brand-600 active:bg-brand-700 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed mt-2"
+              disabled={busy || retryAfter > 0}
+              aria-label={busy ? 'Sedang masuk' : undefined}
+              aria-busy={busy}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-brand-500 text-white font-semibold rounded-lg hover:bg-brand-600 active:bg-brand-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand-400 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed mt-2"
             >
-              {loading ? (
-                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+              {busy ? (
+                <div aria-hidden="true" className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
               ) : (
-                <>{retryAfter > 0 ? tr('Try again in {seconds}s', { seconds: retryAfter }) : tr("Sign in")} <ArrowRight size={16} /></>
+                <>{retryAfter > 0 ? tr('Try again in {seconds}s', { seconds: retryAfter }) : 'Masuk'} <ArrowRight size={16} aria-hidden="true" /></>
               )}
             </button>
           </form>
-
-          <div className="mt-8 p-4 rounded-lg bg-zinc-900 border border-zinc-800">
-            <p className="text-xs font-medium text-zinc-400 mb-2">{tr("Demo credentials")}</p>
-            <div className="space-y-1 text-xs font-mono">
-              <div className="flex justify-between text-zinc-500">
-                <span className="text-zinc-400">admin@scmu.local</span>
-                <span>Admin@1234</span>
-              </div>
-              <div className="flex justify-between text-zinc-500">
-                <span className="text-zinc-400">operasional@scmu.local</span>
-                <span>Ops@1234</span>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </div>

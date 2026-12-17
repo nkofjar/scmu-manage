@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {homedir} from 'node:os';
 import {existsSync} from 'node:fs';
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,readdir,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {checkPage} from './browser-check.mjs';
 
@@ -25,8 +25,8 @@ const chrome=process.env.SCMU_TEST_BROWSER||'C:/Program Files/Google/Chrome/Appl
 const component='frontend/src/pages/BL/BillReviewWorkspace.jsx';
 const scenarioFilter=process.env.SCMU_BILL_REVIEW_SCENARIO||'';
 const scope='Actual React components + real Chrome + in-browser synthetic persistence; no live HTTP API/database/provider verification';
-// Intentionally NOT a whole-tree fingerprint during parallel integration. The
-// parent owns final source-stability verification after all owners finish.
+async function fingerprint(){const files=[];async function visit(dir){for(const item of await readdir(dir,{withFileTypes:true})){const file=path.join(dir,item.name);if(item.isDirectory())await visit(file);else files.push(file);}}await visit(path.join(frontend,'src'));files.push(fileURLToPath(import.meta.url));const hashes={};for(const file of files.sort())hashes[path.relative(root,file)]=createHash('sha256').update(await readFile(file)).digest('hex');return hashes;}
+const before=await fingerprint();
 const ownedHash=createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
 if(!existsSync(path.join(root,component))){
  const report={ok:false,blocked:true,scope,component,reason:'BillReviewWorkspace source is not present at the single prerequisite check; no waiting or polling performed.',unverified:['JourneyDetail row entry','ID/EN x 1440/390','A to B source isolation','dirty save/discard/stay','save and next exact ID/version','save to reload persistence','no-file manual edit','GET-only committed-write recovery','mobile tabs','desktop split','overflow','synthetic document screenshots'],screenshots:[],ownedHash};
@@ -74,6 +74,7 @@ function reset(){bills=[make('a',7),make('b',11),make('c',3,false)];journey={id:
 globalThis.__billReviewApi={get:async(url,options)=>{
  record('GET',url);const p=new URL(url,'http://fixture.invalid').pathname;
  if(p==='/journeys/review-j')return {data:clone(currentJourney())};
+ if(p==='/journeys/review-j/template-editor'){const selected=options?.params?.billId;return {data:clone({journey,scope:{billId:selected??null},bills:selected?bills.filter(b=>b.id===selected):bills,deadlines:{etaDate:null,storageUntil:null,demurrageFrom:null,emptyReturnDue:null},legacyDeadlines:[]})};}
  if(p==='/vessels')return {data:{data:[],total:0,page:1,limit:200}};
  const m=p.match(/^\/bl-register\/([abc])(?:\/(.*))?$/),b=m&&bills.find(b=>b.id===m[1]);
  if(b&&!m[2]){if(failRead){failRead--;throw httpError(503,'Synthetic authoritative read failure');}return {data:clone(b)};}
@@ -95,8 +96,8 @@ async function edit(v){await formTab();value(input(labels.shipper),v);await paus
 function noOverflow(){check(document.documentElement.scrollWidth<=innerWidth+1,'No horizontal page overflow: '+document.documentElement.scrollWidth+' > '+innerWidth);for(const el of [form(),document.querySelector('[data-document-preview]')].filter(visible)){const r=el.getBoundingClientRect();check(r.left>=-1&&r.right<=innerWidth+1,'Visible source/form within viewport');}}
 async function next(){await click(labels.next);}
 async function test(name,fn){if(query.get('scenario')&&!name.includes(query.get('scenario')))return;try{flushSync(()=>root.render(null));reset();await fn();check(!unexpected.length,'No unmocked API calls');check(!errors.length,'No browser errors: '+errors.join('\n'));results.push({name,ok:true,requests:clone(requests)});}catch(e){releaseSource?.();results.push({name,ok:false,error:e.stack,requests:clone(requests),unexpected:clone(unexpected),consoleErrors:clone(errors),buttons:buttons().map(text)});}}
-await test('real JourneyDetail row opens selected B source and real form',async()=>{
- render('journey');await wait(()=>document.querySelector('[data-journey-detail]'),'JourneyDetail');await wait(()=>[...document.querySelectorAll('tr[data-row-number]')].some(e=>e.textContent.includes('BL-REVIEW-B')),'real B row');const row=[...document.querySelectorAll('tr[data-row-number]')].find(e=>e.textContent.includes('BL-REVIEW-B'));await click(labels.entry,row);await mounted('b');await image('b');check(!requests.some(r=>r.url==='/bl-register/a/files/source-a'),'Row B never fetches A source');check(!puts().length,'Entry is read only');
+await test('real JourneyDetail row opens selected B scoped SavedShipmentEditor',async()=>{
+ render('journey');await wait(()=>document.querySelector('[data-journey-detail]'),'JourneyDetail');await wait(()=>[...document.querySelectorAll('tr[data-row-number]')].some(e=>e.textContent.includes('BL-REVIEW-B')),'real B row');const row=[...document.querySelectorAll('tr[data-row-number]')].find(e=>e.textContent.includes('BL-REVIEW-B'));await click(en?'Edit B/L':'Ubah B/L',row);await wait(()=>document.querySelector('[data-saved-shipment-template]'),'actual SavedShipmentEditor');const scoped=document.querySelector('[data-saved-shipment-template]');check(scoped.querySelector('input[name=billNumber]')?.value==='BL-REVIEW-B','Row B opens authoritative exact B');check(scoped.querySelector('input[name=shipperName]')?.value==='FULL-SHIPPER-B','Scoped editor uses full B/L, not summary');check(!document.querySelector('[data-bl-form]'),'Retired review workspace not mounted by voyage row');check(!document.querySelector('[data-template-add]'),'Selected B/L cannot add siblings');check(requests.some(r=>r.url==='/journeys/review-j/template-editor'),'Actual scoped template endpoint is exercised');check(!requests.some(r=>r.url.startsWith('/bl-register/a')),'Row B never reads A');check(!puts().length,'Entry is read only');
 });
 await test('first A next B isolates source and form including late A blob',async()=>{
  delaySource=true;render();await mounted();await sourceTab();await wait(()=>releaseSource,'deferred A source read');await next();await mounted('b');await image('b');releaseSource();await pause(100);await image('b');check(!puts().length,'Clean next makes zero PUT');check(requests.some(r=>r.url==='/bl-register/b/files/source-b'),'B exact source endpoint');
@@ -145,7 +146,9 @@ document.documentElement.dataset.scmuCheck=btoa(unescape(encodeURIComponent(JSON
  }finally{
   await server.close();
   const unchanged=ownedHash===createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
-  const report={ok:results.length===4&&results.every(r=>r.ok)&&!deniedRequests.length&&clientImports.length>0&&unchanged,scope,scenarioFilter:scenarioFilter||null,sourceStability:'Only owned harness fingerprint checked; final integrated source-stable rerun is the parent responsibility',ownedHash,ownedHarnessUnchanged:unchanged,clientImports,deniedRequests,results};
+  const after=await fingerprint(),changedSources=Object.keys({...before,...after}).filter(file=>before[file]!==after[file]);
+  const report={ok:results.length===4&&results.every(r=>r.ok)&&!deniedRequests.length&&clientImports.length>0&&unchanged&&!changedSources.length,scope,scenarioFilter:scenarioFilter||null,sourceStable:!changedSources.length,changedSources,ownedHash,ownedHarnessUnchanged:unchanged,clientImports,deniedRequests,results};
+  await writeFile(path.join(output,'source-fingerprints.json'),JSON.stringify({before,after},null,2));
   await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2));console.log('ARTIFACTS '+output);
   assert(unchanged,'Harness changed during run');assert(clientImports.length>0,'Pre-resolution API mock must be exercised');assert(!deniedRequests.length,'Real network requests were denied: '+deniedRequests.join(', '));assert(report.ok,'B/L review browser acceptance failed; see results.json');
  }

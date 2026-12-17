@@ -43,7 +43,7 @@ const api={
   if(url==='/bl-imports/batch/file'){
    if(!(body instanceof FormData))throw Error('Expected real FormData');const file=body.get('file');
    if(!(file instanceof File)||!file.name.startsWith('SYNTHETIC-')||(await file.text())!==originalText(file.name))throw Error('Only generated synthetic files allowed');
-   const id='synthetic-'+(state.sessions.size+1),session={id,originalName:file.name,mimeType:'application/pdf',documentType:file.name==='SYNTHETIC-saved.pdf'?'UNKNOWN':'BILL_OF_LADING',fields:{billNumber:'TEST-BL-'+id,vesselName:'Synthetic vessel',voyageNumber:'37/26',portOfDischarge:'Synthetic port',containers:[]},warnings:[],targets:[]};
+   const id='synthetic-'+(state.sessions.size+1),session={id,originalName:file.name,mimeType:'application/pdf',documentType:file.name==='SYNTHETIC-saved.pdf'?'UNKNOWN':'BILL_OF_LADING',fields:{billNumber:'TEST-BL-'+id,vesselName:'Synthetic vessel',voyageNumber:'37/26',portOfDischarge:'Synthetic port',containers:[]},warnings:['Hasil OCR perlu diperiksa, terutama nomor B/L, kontainer, segel, dan tanggal.','Nomor segel berbeda untuk TEST-C1. Periksa sumber.'],targets:[]};
    session.fields.carrierName='TEMAS';session.fields.containers=[{number:'TEST-C1',seal:'SEAL-C1',containerType:'20GP'}];session.fields.cargoGroups=[{id:'g1',containerType:'20GP',containerCount:1,description:'SYNTHETIC CARGO',sourceWeight:'22650',sourceWeightUnit:'KG',mappingStatus:'SUGGESTED',containerNumbers:['TEST-C1']}];
    state.calls.push({method:'POST',url,fileName:file.name,size:file.size});state.sessions.set(id,{...session,bytes:file});return {data:copy(session)};
   }
@@ -151,13 +151,17 @@ const review=async (corrected,file='SYNTHETIC-saved.pdf')=>{
  const original=dialog().querySelector('[data-review-original] a[download]');check(visible(original)&&original.download===file,'original belongs to the selected B/L');
  check(await (await fetch(original.href)).text()===originalText(file),'original PDF bytes are unchanged by field corrections');
  await mobileForm();
+ check(![...dialog().querySelectorAll('summary')].some(n=>n.textContent.includes('Catatan pembacaan sumber')),'source diagnostics disclosure removed');
+ const problem=dialog().querySelector('[data-source-problem]');
+ check(visible(problem)&&problem.textContent===tr('Ada data PDF yang belum terbaca atau bertentangan. Periksa dokumen asli dan koreksi isian.','Some PDF data is unreadable or conflicting. Check the original document and correct the entries.'),'actual source conflict stays actionable outside disclosure');
+ check(!dialog().textContent.includes('Hasil OCR perlu diperiksa'),'routine parser diagnostic stays internal');
  const confirm=dialog().querySelector('[data-batch-review] input[type=checkbox]:not([data-bl-type-ack])');await wait(()=>confirm&&!confirm.disabled,'review lookup complete');confirm.click();await pause(30);
  if(capture==='review'){confirm.scrollIntoView({block:'center'});await pause(30);const cr=confirm.getBoundingClientRect(),fr=button(tr('Tandai sudah diperiksa','Mark as reviewed'),dialog()).getBoundingClientRect();check(cr.top>=0&&cr.bottom<=fr.top,'last review acknowledgment scrolls above footer');geometry('review confirmation');finish('review');return false;}
  await click(tr('Tandai sudah diperiksa','Mark as reviewed'),dialog());await wait(()=>!document.querySelector('[data-batch-review]'),'review closes');
  check(count('/bl-imports/batch/commit')===0,'review does not save');return true;
 };
 const seedDraft=(id, name, unknown=false)=>{
- const row={id,originalName:name,mimeType:'application/pdf',documentType:unknown?'UNKNOWN':'BILL_OF_LADING',fields:{billNumber:'TEST-BL-'+id,vesselName:'Synthetic vessel',voyageNumber:'37/26',portOfDischarge:'Synthetic port',containers:[{number:'TEST-C1',seal:'SEAL-C1',containerType:'20GP'}],carrierName:'TEMAS',cargoGroups:[{id:'g1',containerType:'20GP',containerCount:1,description:'SYNTHETIC CARGO',sourceWeight:'22650',sourceWeightUnit:'KG',mappingStatus:'SUGGESTED',containerNumbers:['TEST-C1']}]},warnings:[],targets:[]};
+ const row={id,originalName:name,mimeType:'application/pdf',documentType:unknown?'UNKNOWN':'BILL_OF_LADING',fields:{billNumber:'TEST-BL-'+id,vesselName:'Synthetic vessel',voyageNumber:'37/26',portOfDischarge:'Synthetic port',containers:[{number:'TEST-C1',seal:'SEAL-C1',containerType:'20GP'}],carrierName:'TEMAS',cargoGroups:[{id:'g1',containerType:'20GP',containerCount:1,description:'SYNTHETIC CARGO',sourceWeight:'22650',sourceWeightUnit:'KG',mappingStatus:'SUGGESTED',containerNumbers:['TEST-C1']}]},warnings:['Hasil OCR perlu diperiksa, terutama nomor B/L, kontainer, segel, dan tanggal.','Nomor segel berbeda untuk TEST-C1. Periksa sumber.'],targets:[]};
  state.sessions.set(id,{...row,bytes:new Blob([originalText(name)],{type:row.mimeType})});return row;
 };
 const closeUnified=async()=>{

@@ -1,8 +1,21 @@
 import { useBL } from '../../i18n/bl.mjs';
 
+// Parser diagnostics are strings, mixing routine provenance notes with real
+// extraction problems. Suppress only known routine notes; unknown diagnostics
+// remain visible as an actionable source status, without changing the evidence.
+const routineSourceDiagnostic = /^(?:Hasil OCR perlu diperiksa|Format Temas dikenali;|Kelompok muatan Temas terpisah dari daftar kontainer\.|Tanggal penerbitan dan tanggal muat di kapal tidak digunakan otomatis|Tanggal B\/L, tanggal sandar, dan masa berlaku DO tetap terpisah|Jumlah kemasan dan tujuan lapangan tidak ditebak|M3\/TN values are not treated as CBM|Partial dates are kept as source text|Halaman dipilih admin\. Periksa file dan isi setiap B\/L secara manual sebelum menyimpan\.)/i;
+export function sourceProblemText(kind, diagnostics) {
+  if (!Array.isArray(diagnostics) || !diagnostics.some(text => typeof text === 'string' && text.trim() && !routineSourceDiagnostic.test(text.trim()))) return null;
+  return kind === 'EXCEL'
+    ? 'Ada bagian Excel belum terbaca atau tidak lengkap. Periksa file asli dan lengkapi isian.'
+    : 'Ada data PDF yang belum terbaca atau bertentangan. Periksa dokumen asli dan koreksi isian.';
+}
+
 const english = {
   'Data perjalanan': 'Voyage details',
-  'Isi data perjalanan satu kali. B/L dan Packing List boleh ditambahkan sekarang atau nanti.': 'Enter the voyage details once. You can add B/Ls and Packing Lists now or later.',
+  'Isian lama dipertahankan; rincian PDF baru belum diterapkan.': 'Existing entries retained; new PDF details have not been applied.',
+  'Ada bagian Excel belum terbaca atau tidak lengkap. Periksa file asli dan lengkapi isian.': 'Some Excel details are unreadable or incomplete. Check the original file and complete the entries.',
+  'Ada data PDF yang belum terbaca atau bertentangan. Periksa dokumen asli dan koreksi isian.': 'Some PDF data is unreadable or conflicting. Check the original document and correct the entries.',
   'Tambah pengiriman': 'Add shipment',
   'Lihat pengiriman': 'View shipment',
   'Pengiriman berhasil disimpan.': 'Shipment saved.',
@@ -12,9 +25,6 @@ const english = {
   'Draf': 'Draft',
   'Sumber B/L': 'B/L source',
   'Kontainer & rincian barang': 'Containers & cargo details',
-  'Koreksi identitas kontainer B/L di sini, lalu isi barang di bawahnya. Nomor yang diketik manual juga dicatat sebagai kontainer B/L.': 'Correct the B/L container identity here, then enter its goods below. A manually entered number is also recorded as a B/L container.',
-  'Rincian Excel berdiri sendiri. Perubahan di sini tidak mengubah kontainer B/L.': 'Excel details are independent. Changes here do not change B/L containers.',
-  'Kontainer dan rincian B/L / manual tidak digabungkan atau dicocokkan dengan Excel.': 'B/L / manual containers and details are not merged or matched with Excel.',
   'Kontainer B/L / manual (terpisah dari Excel)': 'B/L / manual containers (separate from Excel)',
   'Ukuran kontainer': 'Container size',
   'Ikatan identitas kontainer sumber tidak dapat diverifikasi.': 'The source container identity binding could not be verified.',
@@ -25,13 +35,11 @@ const english = {
   'Belum diketahui': 'Unknown',
   'Nomor kontainer B/L harus diisi dan tidak boleh sama.': 'Enter a distinct number for each B/L container.',
   'Rincian terpisah dari PDF B/L': 'Separate B/L PDF details',
-  'Isian kontainer dan barang Anda dipertahankan. Rincian PDF baru tidak digabungkan atau ditambahkan. Periksa dokumen asli dan koreksi isian secara manual bila perlu.': 'Your container and cargo entries have been retained. The new PDF details were not merged or added. Check the original document and correct the entries manually if needed.',
   'Form dibatalkan. Pembersihan file sementara belum terkonfirmasi; sistem akan membersihkannya setelah kedaluwarsa.': 'Form discarded. Temporary-file cleanup is not yet confirmed; expired uploads will be cleaned up by the system.',
   'Rincian PDF ini tidak digabungkan ke Packing List Excel.': 'These PDF details are not merged into the Excel Packing List.',
   'B/L & Data Barang': 'B/L & Cargo Details',
   'Data B/L': 'B/L details',
   'Unggah PDF B/L': 'Upload B/L PDF',
-  'Isi kolom ini langsung atau gunakan hasil baca PDF. Nomor B/L boleh dilengkapi kemudian.': 'Enter the details directly or use the PDF extraction. You can add the B/L number later.',
   'Unggah B/L': 'Upload B/L',
   'Pelabuhan asal': 'Port of origin',
   'Uraian muatan': 'Goods description',
@@ -66,7 +74,6 @@ const english = {
   'Ganti sumber B/L atau isian yang sudah ada dengan hasil pembacaan ini?': 'Replace the existing B/L source or fields with this extraction?',
   'Ganti draf Packing List yang sudah ada?': 'Replace the existing Packing List draft?',
   'Rincian barang (Packing List)': 'Cargo details (Packing List)',
-  'Rincian dari PDF B/L masuk sebagai draf. Koreksi dan lengkapi kolom yang masih kosong.': 'Cargo details from the B/L PDF are a draft. Correct them and fill in any missing fields.',
   'Kosongkan rincian barang': 'Clear cargo details',
   'Kosongkan rincian barang dan lepas sumber Excel jika ada?': 'Clear cargo details and detach the Excel source, if any?',
   'Isi rincian barang atau gunakan Kosongkan rincian barang untuk melepas sumber Excel sebelum menyimpan.': 'Enter cargo details or use Clear cargo details to detach the Excel source before saving.',
@@ -90,10 +97,8 @@ const english = {
   'Nomor B/L pada PDF berbeda dari isian. Simpan tetap tersedia tanpa melampirkan PDF ini.': 'The B/L number in the PDF differs from the form. You can still save without this PDF.',
   'Lewati pembacaan file': 'Skip reading file',
   'Pembacaan dilewati. Isian manual tetap dapat disimpan.': 'File reading skipped. You can still save your entries.',
-  'PDF asli akan dilampirkan saat disimpan. Hasil baca hanya mengisi kolom yang kosong.': 'The original PDF will be attached when you save. Extracted data only fills blank fields.',
   'PDF memuat beberapa nomor B/L. Pisahkan untuk melampirkannya; isian manual dapat disimpan tanpa PDF ini.': 'This PDF contains multiple B/L numbers. Split it to attach it, or save your entries without it.',
   'PDF ini tidak dapat digunakan sebagai sumber B/L. File tidak dilampirkan; isian manual tetap dapat disimpan.': 'This PDF cannot be used as a B/L source. It will not be attached; you can still save your entries.',
-  'Excel asli akan dilampirkan saat disimpan. Hasil baca hanya mengisi kolom yang kosong.': 'The original Excel file will be attached when you save. Extracted data only fills blank fields.',
   'Tidak ada rincian yang dapat diisi dari Excel ini. File tidak dilampirkan; isian manual tetap dapat disimpan.': 'No usable details were found in this spreadsheet. It will not be attached; you can still save your entries.',
   'Lepas file Excel': 'Detach Excel file',
   'Lepas file Excel dari draf tanpa menghapus isian?': 'Detach the Excel file from the draft without clearing its fields?',
@@ -131,7 +136,6 @@ const english = {
   'Pengirim': 'Sender', 'Penerima': 'Recipient', 'Nomor kontainer': 'Container number', 'Segel': 'Seal', 'Tipe kontainer': 'Container type',
   'Nama barang': 'Item description', 'Jumlah': 'Quantity', 'Satuan': 'Unit',
   'Ringkasan penyimpanan': 'Save summary',
-  'Simpan data sebagai catatan pengiriman. Tidak ada dokumen yang diterbitkan otomatis.': 'Save the shipment record. No document is published automatically.',
   'Data perjalanan belum lengkap': 'Voyage details are incomplete',
   'Nomor B/L belum diisi': 'B/L number is missing',
   'Rincian Packing List belum lengkap': 'Packing List details are incomplete',

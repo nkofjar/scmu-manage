@@ -52,7 +52,7 @@ createRoot(document.getElementById('root')).render(<AuthProvider><LanguageProvid
 const checks=[],check=(ok,message)=>{if(!ok)throw Error(message);checks.push(message);},wait=async fn=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,40));}throw Error('UI timeout');},button=label=>[...document.querySelectorAll('button')].find(n=>n.textContent.trim()===label),setInput=(node,value)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(node,value);node.dispatchEvent(new Event('input',{bubbles:true}));};
 (async()=>{try{
  await wait(()=>document.querySelector('[data-journey-bill-actions]'));await new Promise(resolve=>setTimeout(resolve,160));
- check(document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()===(english?'B/L list':'Daftar B/L'),'bills route tab is active');
+ check(document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()===(english?'Vessel overview':'Ringkasan kapal'),'merged overview route tab is active');
  check(document.querySelectorAll('[data-column="billNumber"]').length===10,'initial B/L list is paginated');
  check(!document.querySelector('[data-column="billNumber"] a[href="/bl-register/b21"]'),'later B/L starts beyond page one');
  const laterPage=[...document.querySelectorAll('[data-pagination] button')].find(b=>b.textContent.trim()==='3');check(!!laterPage&&!laterPage.disabled,'third B/L page is reachable');laterPage.click();await wait(()=>document.querySelector('[data-column="billNumber"] a[href="/bl-register/b21"]'));
@@ -64,7 +64,7 @@ const checks=[],check=(ok,message)=>{if(!ok)throw Error(message);checks.push(mes
  setInput(input,'no-match');await wait(()=>!document.querySelector('[data-column="billNumber"]'));check(document.body.textContent.includes(english?'No B/L matches this container.':'Tidak ada B/L dengan kontainer ini.'),'empty search result is explicit');setInput(input,'1234567');await wait(()=>document.querySelectorAll('[data-column="billNumber"]').length===4);
  check(!document.querySelector('[data-column="billRecap"]')&&!button('Rekapan B/L'),'per-row B/L recap column and action removed');
  const actions=[...document.querySelectorAll('[data-journey-bill-actions] button')];
- check(JSON.stringify(actions.map(b=>b.textContent.trim()))===JSON.stringify(english?['Add B/L','Create vessel Packing List','Cost recap']:['Tambah B/L','Buat Packing List kapal','Rekapan biaya']),'three approved global toolbar actions');
+ check(JSON.stringify(actions.map(b=>b.textContent.trim()))===JSON.stringify(english?['Open Packing List','Download Packing List','Cost recap']:['Buka Packing List','Download Packing List','Rekapan biaya']),'three approved global toolbar actions');
  const preview=()=>document.querySelector('[data-journey-shared-cost-recap]'),openPreview=()=>{const action=[...document.querySelectorAll('[data-journey-bill-actions] button')][2];check(!!action&&!action.disabled,'shared recap action enabled');action.click();};
  openPreview();await wait(()=>preview()?.textContent.includes('SHARED-ONLY-COST'));
  check(preview().textContent.includes('SHARED-UNKNOWN-COST'),'unknown shared cost retained, not replaced by zero');

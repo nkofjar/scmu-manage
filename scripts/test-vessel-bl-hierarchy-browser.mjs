@@ -56,39 +56,22 @@ const labels=language==='en'?{summary:'Vessel overview',bills:'B/L list',documen
  }else{
   check(text(document.querySelector('h1'))==='MV HIERARCHY / 017','vessel/voyage is primary title');
   if(language==='en')check(!document.body.textContent.includes('Kontainer tercatat'),'vessel container metric translated');
-  check(JSON.stringify([...document.querySelectorAll('[role=tab]')].map(text))===JSON.stringify([labels.summary,labels.bills,labels.documents,labels.costs,labels.history]),'five task-specific vessel tabs translated');
-  check(!!button(labels.edit)===(view==='summary'),'vessel edit button belongs only to summary');
+  check(JSON.stringify([...document.querySelectorAll('[role=tab]')].map(text))===JSON.stringify([labels.summary,labels.documents,labels.costs,labels.history]),'four task-specific vessel tabs translated');
+  check(!button(labels.edit),'retired separate vessel editor is absent');
   if(view==='summary'){
-   await wait(()=>document.querySelector('[data-journey-deadlines]')?.textContent.includes('2026-11-20')||document.querySelectorAll('[data-journey-deadlines] input').length===4);
-   check(!document.querySelector('[data-journey-deadlines]').closest('details'),'schedule cannot collapse');
-   check(!button(labels.add),'B/L actions absent from vessel summary');
-   if(readonly){check(!document.querySelector('[data-journey-deadlines] input'),'archived vessel schedule remains read-only');}
-   else{
-    check(document.querySelectorAll('[data-journey-deadlines] input[type=date]').length===4,'four always-open vessel date fields');
-    const dates=[...document.querySelectorAll('[data-journey-deadlines] input[type=date]')],bounds=dates.map(input=>input.getBoundingClientRect());
-    check(bounds.every(rect=>rect.left>=0&&rect.right<=innerWidth+1),'all schedule date controls contained');
-    check(bounds.every(rect=>Math.abs(rect.width-bounds[0].width)<2),'schedule dates have equal widths');
-    if(innerWidth>1000)check(bounds.every(rect=>Math.abs(rect.top-bounds[0].top)<2&&Math.abs(rect.bottom-bounds[0].bottom)<2),'desktop date controls share aligned baselines');
-    else check(bounds.every((rect,index)=>index===0||rect.top>=bounds[index-1].bottom),'mobile schedule dates stack without overlap');
-    check(!!button(labels.save),'explicit vessel-schedule save action');
-    check(document.querySelector('[data-journey-deadlines]').textContent.includes(language==='en'?'This schedule applies to every B/L':'Jadwal ini berlaku untuk semua B/L'),'all-B/L schedule guidance');
-   }
-  }else if(view==='bills'){
+   check(!document.querySelector('[data-journey-deadlines]'),'retired inline schedule absent from merged overview');
+  }
+  if(view==='bills'||view==='summary'){
    check(!document.querySelector('[data-journey-deadlines]'),'B/L list has no duplicate schedule form');
    check(!!document.querySelector('a[href="/bl-register/fixture-bl"]'),'B/L number links to actual child');
    const actions=[...document.querySelectorAll('[data-journey-bill-actions] button')];
-   check(JSON.stringify(actions.map(text))===JSON.stringify([labels.add,labels.packing,language==='en'?'Cost recap':'Rekapan biaya']),'exact three ordered vessel toolbar actions');
+   check(JSON.stringify(actions.map(text))===JSON.stringify([language==='en'?'Open Packing List':'Buka Packing List','Download Packing List',language==='en'?'Cost recap':'Rekapan biaya']),'exact three ordered vessel toolbar actions');
    check(!document.querySelector('[data-column="billRecap"]')&&!button('Rekapan B/L'),'no obsolete per-row B/L recap');
-   if(readonly){check(button(labels.add).disabled&&button(labels.packing).disabled,'archived vessel actions disabled');}
+   if(readonly){check(actions[0].disabled&&actions[1].disabled,'archived vessel actions disabled');}
    else{
     check(!button(labels.upload)&&!button(labels.manual),'entry choices initially hidden');
-    await choose(labels.add);check(!!button(labels.upload)&&!!button(labels.manual),'Add B/L reveals upload or manual choices');
-    await choose(labels.manual);await wait(()=>document.querySelector('#journey-bill-form'));
-    check(!!document.querySelector('#journey-bill-form'),'real manual B/L form remains reachable');
-    const close=[...document.querySelectorAll('button')].find(element=>['Tutup','Close'].includes(text(element)));check(!!close,'manual dialog retains dismissal');close.click();await pause();
-    await choose(labels.add);await choose(labels.upload);await wait(()=>document.querySelector('[data-document-batch]'));
-    check(!!document.querySelector('[data-document-batch] input[type=file]'),'real document import remains reachable');
-    const closeUpload=[...document.querySelectorAll('button')].find(element=>['Tutup','Close'].includes(text(element)));check(!!closeUpload,'upload retains dismissal');closeUpload.click();await pause();
+    check(!button(labels.add)&&!document.querySelector('#journey-bill-form,[data-document-batch]'),'retired Add B/L chooser and duplicate entry forms absent');
+    check(!!button(language==='en'?'Edit B/L':'Ubah B/L'),'saved scoped B/L entry is retained');
    }
   }
  }

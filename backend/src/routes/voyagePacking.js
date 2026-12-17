@@ -7,9 +7,8 @@ router.post('/voyage-packing/preview',route(async(req,res)=>{
 router.post('/voyage-packing/draft-export',route(async(req,res)=>{
  const {data}=await service.read(prisma,req.body,{allowDraft:true});
  fail(data.fingerprint===req.body.fingerprint,'Data berubah. Buat pratinjau ulang.',409);
- fail(data.draft,'PL sudah lengkap. Unduh melalui keluaran final, bukan ekspor draf.',409);
  const buffer=Buffer.from(await (await service.workbook(data)).xlsx.writeBuffer());
- const filename='DRAF-'+data.number.replace(/[^a-zA-Z0-9_-]/g,'_')+'.xlsx';
+ const filename=(data.draft?'DRAF-':'')+data.number.replace(/[^a-zA-Z0-9_-]/g,'_')+'.xlsx';
  res.type(require('../services/packingImport').MIME).attachment(filename).send(buffer);
 }));
 router.post('/voyage-packing',route(async(req,res)=>{

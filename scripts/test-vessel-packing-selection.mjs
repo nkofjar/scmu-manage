@@ -69,13 +69,15 @@ try{
  assert.equal(manager().props.autoPreview,true,'Large voyages must retain automatic preview rather than fall into a partial-selection workflow');
  console.log('PASS dialog forwards every large-voyage ID and requests automatic preview');
  await mount(active);
- const oldReload=manager().props.onSaved;
+ assert.equal(manager().props.downloadOnly,true);
+ assert.equal(manager().props.onSaved,undefined,'Download cannot refresh as a published result');
+ const oldEdit=manager().props.onEditBill;
  let resolveNext;
  const get=api.get;api.get=url=>url==='/journeys/next'?new Promise(resolve=>{resolveNext=resolve;}):get(url);
  await act(async()=>mounted.update(React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,null,React.createElement(Dialog,{journeyId:'next',onClose(){}})))));
  assert(!manager(),'Switching journey must synchronously discard the old voyage publisher');
  const before=requests.length;
- await act(async()=>oldReload());
+ await act(async()=>oldEdit("b1"));
  assert.equal(requests.length,before,'Unmounted journey callback cannot read or update the old scope');
  await act(async()=>resolveNext({data:{...journey(active),id:'j'}}));
  assert(!manager(),'Wrong-journey response cannot mount the publisher');

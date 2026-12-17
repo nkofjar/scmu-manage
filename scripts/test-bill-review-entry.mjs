@@ -17,7 +17,7 @@ globalThis.document={documentElement:{},body:{style:{}},getElementById:()=>null,
 globalThis.localStorage={getItem:()=>null,setItem(){}};
 globalThis.window={localStorage,addEventListener(){},removeEventListener(){}};
 const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal;ReactDOM.createPortal=node=>node;
-const stubs=['./JourneyDocuments','./JourneyCosts','./DriverOperations','../BL/DocumentBatch','./DeleteBillFiles','./ShipmentPackingDialog','./JourneySharedCostRecap','./JourneyBillPacking','./PartnerPackingUpload','./JourneyActivity','./JourneyDeadlines','../Shipments/JourneyDeadlines','./BLSummary','./BLPackingWorkspace','./DriverBons','./BillDriverOperations','./ShipmentProgress','./BillFileReferences'];
+const stubs=['./SavedShipmentEditor','./JourneyDocuments','./JourneyCosts','./DriverOperations','../BL/DocumentBatch','./DeleteBillFiles','./ShipmentPackingDialog','./JourneySharedCostRecap','./JourneyBillPacking','./PartnerPackingUpload','./JourneyActivity','./JourneyDeadlines','../Shipments/JourneyDeadlines','./BLSummary','./BLPackingWorkspace','./DriverBons','./BillDriverOperations','./ShipmentProgress','./BillFileReferences'];
 let get,put;const calls=[];
 globalThis.__entryAPI=new Proxy({}, {get:(_,method)=>(url,...args)=>{calls.push([method,url,...args]);if(method==='get')return get(url,...args);if(method==='put')return put(url,...args);throw Error('Denied unexpected '+method+' '+url);}});
 const server=await createServer({configFile:false,envFile:false,root:fileURLToPath(new URL('../frontend',import.meta.url)),cacheDir:path.join(scratch,'vite'),esbuild:{jsx:'automatic'},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom',plugins:[{name:'entry-boundaries',enforce:'pre',resolveId(id){if(/(?:^|\/)api\/client(?:\.js)?$/.test(id.replaceAll('\\','/')))return '\0api';if(id.endsWith('/Layout/PageNavigation'))return '\0nav';if(id==='./Journeys')return '\0journey';if(id==='./BillDeliveryOrder')return '\0do';if(id==='./ShipmentFileAccess')return '\0files';if(id==='./BLWorkspacePanels')return '\0panels';if(stubs.includes(id))return '\0empty';},load(id){if(id==='\0api')return 'export default globalThis.__entryAPI';if(id==='\0nav')return 'export function usePageQuery(){return [new URLSearchParams(),()=>{}]};export function useDetailNavigation(){};export function useWorkspaceNavigation(){return {scrollToTop(){},back(){}}}';if(id==='\0journey')return 'export function JourneyEditor(){return null}';if(id==='\0do')return 'export default function DO(){return null};export function DeliveryOrderCell(){return null}';if(id==='\0files')return 'export default function Files(){return null};export function OriginalBillFiles(){return null}';if(id==='\0panels')return 'export function OperationalWorkspace(){return null};export function OperationalCosts(){return null}';if(id==='\0empty')return 'export default function Empty(){return null}';},configureServer(s){s.middlewares.use((req,res,next)=>{if(/^\/(api|uploads)(\/|$)/i.test(req.url)||req.url.includes('/src/api/client')){res.statusCode=403;res.end('Fixture denies real API/uploads/client');return;}next();});}}]});
@@ -29,11 +29,11 @@ try{
  const bills=[{id:'a',billNumber:'BL-A',files:[],containers:[]},{id:'b',billNumber:'BL-B',files:[],containers:[]}];
  let selected;
  await act(async()=>{mounted=create(React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,{future:{v7_startTransition:true,v7_relativeSplatPath:true}},React.createElement(JourneyBillTable,{bills,onReview:b=>{selected=b.id;}}))));});
- const actions=mounted.root.findAllByType('button').filter(n=>text(n).trim()==='Periksa / Ubah B/L');
+ const actions=mounted.root.findAllByType('button').filter(n=>text(n).trim()==='Ubah B/L');
  assert.equal(actions.length,2,'Every owned B/L offers the standard document/form review');
  await act(async()=>actions[1].props.onClick());assert.equal(selected,'b','Exact row identity reaches editor');
  await act(async()=>mounted.update(React.createElement(LanguageProvider,{initialLanguage:'id'},React.createElement(MemoryRouter,{future:{v7_startTransition:true,v7_relativeSplatPath:true}},React.createElement(JourneyBillTable,{bills,onReview:b=>{selected=b.id;},readonly:true})))));
- assert(mounted.root.findAllByType('button').filter(n=>text(n).trim()==='Periksa / Ubah B/L').every(n=>n.props.disabled),'Read-only parent cannot offer mutations');
+ assert(mounted.root.findAllByType('button').filter(n=>text(n).trim()==='Ubah B/L').every(n=>n.props.disabled),'Read-only parent cannot offer mutations');
  console.log('PASS every B/L row opens its exact standard editor; parent read-only guard');
  await act(async()=>mounted.unmount());mounted=null;
  const {default:Journey}=await server.ssrLoadModule('/src/pages/Shipments/JourneyDetail.jsx');
@@ -52,20 +52,11 @@ try{
  put=async(url,payload)=>{assert.equal(url,'/bl-register/a');assert.equal(payload.version,3);assert.equal(payload.billNumber,'SAVED-A');assert.equal(payload.register.quantity21,7);saved=true;return {data:{id:'a'}};};
  const journeyRoute=()=>React.createElement(Routes,null,React.createElement(Route,{path:'/shipments/:id',element:React.createElement(Journey)}));
  await mount(journeyRoute());
- assert(button('Periksa / Ubah B/L')&&!button('Periksa / Ubah B/L').props.disabled,'Mounted journey row must enable real review');
- await act(async()=>button('Periksa / Ubah B/L').props.onClick());
- assert.equal(mounted.root.findAllByType(Review).length,1,'Real workspace mounts from parent row');
- assert(input('BL-A'),'Exact GET renders standard form');assert(input('Full exact record'),'Editor uses full record, not partial row');
- const session=mounted.root.findByProps({'data-bill-review-workspace':true});
- await act(async()=>input('BL-A').props.onChange({target:{value:'SAVED-A'}}));
- await act(async()=>button('Simpan & lanjut').props.onClick());await act(async()=>submit());
- assert.equal(parentReads,2,'Save awaits authoritative parent GET');
- assert.equal(mounted.root.findByProps({'data-bill-review-workspace':true}),session,'Version refresh cannot remount workspace');
- assert(input('BL-B'),'Save & next survives authoritative version update');
- assert.deepEqual(calls.filter(c=>c[1]!=='/vessels?limit=200').map(c=>c.slice(0,2)),[['get','/journeys/j'],['get','/bl-register/a'],['put','/bl-register/a'],['get','/bl-register/a'],['get','/journeys/j'],['get','/bl-register/b']]);
- await act(async()=>button('Tutup').props.onClick());assert.equal(mounted.root.findAllByType(Review).length,0);assert(text(mounted.toJSON()).includes('SAVED-A'));await unmount();
- for(const flags of [{archived:true},{deleted:true}]){get=async url=>{assert.equal(url,'/journeys/j');return {data:{...journey,...flags}};};await mount(journeyRoute());assert(button('Periksa / Ubah B/L').props.disabled,'Archived/deleted journey stays read-only');await unmount();}
- console.log('PASS mounted journey -> real workspace/form; exact GET/PUT/readback/parent GET; stable save & next; archived/deleted rows');
+ assert(button('Ubah B/L')&&!button('Ubah B/L').props.disabled);
+ assert.equal(mounted.root.findAllByType(Review).length,0,'Journey uses the shared saved shipment template, not legacy review');
+ await unmount();
+ for(const flags of [{archived:true},{deleted:true}]){get=async url=>{assert.equal(url,'/journeys/j');return {data:{...journey,...flags}};};await mount(journeyRoute());assert(button('Ubah B/L').props.disabled,'Archived/deleted journey stays read-only');await unmount();}
+ console.log('PASS journey row uses saved template entry with archived/deleted guards; exact editor contract covered by saved navigation fixture');
  const {default:BLWorkspace}=await server.ssrLoadModule('/src/pages/BL/BLWorkspace.jsx');
  const legacy={...fullA,id:'legacy',journeyId:null,billNumber:'LEGACY',version:5};let legacySaved=false;
  calls.length=0;

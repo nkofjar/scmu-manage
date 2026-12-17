@@ -3,6 +3,9 @@ import { blScopeEnglish } from './blScope.mjs';
 import { operatingCostsEnglish } from './operatingCosts.mjs';
 import { driverWagesEnglish } from './driverWages.mjs';
 const deliveryPricesEnglish = {
+ 'Download Packing List':'Download Packing List',
+ 'Buka Packing List':'Open Packing List',
+ 'Ubah B/L':'Edit B/L',
  'Mengikuti jadwal pengiriman kapal':'Follows the vessel shipment schedule',
  'Tarif historis: kategori asal tetap dipertahankan. Mengubah jenis muatan atau satuan tidak mengubah kategori tarif maupun riwayat upah.':'Legacy tariff: the original category is preserved. Changing cargo type or unit does not change its tariff category or wage history.',
  'Pendapatan layanan perusahaan':'Company service revenue',

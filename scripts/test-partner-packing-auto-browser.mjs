@@ -37,9 +37,11 @@ import {LanguageProvider} from '/src/i18n/LanguageContext.jsx';
 import {AuthProvider} from '/src/context/AuthContext.jsx';
 import JourneyDetail from '/src/pages/Shipments/JourneyDetail.jsx';
 import JourneyPackingOverview from '/src/pages/Shipments/JourneyPackingOverview.jsx';
+import JourneyPackingEditor from '/src/pages/Shipments/JourneyPackingEditor.jsx';
+import VoyagePacking from '/src/pages/BL/VoyagePacking.jsx';
 import '/src/index.css';import '/src/styles/workspace.css';
 const language=new URLSearchParams(location.search).get('language')||'id',en=language==='en';
-const labels={upload:en?'Upload partner PL':'Upload PL mitra',close:en?'Close':'Tutup',create:en?'Create vessel Packing List':'Buat Packing List kapal',recover:en?'Reload data':'Muat ulang data',reread:en?'Reread PL':'Baca ulang PL',view:en?'View Packing List':'Lihat Packing List',remove:en?'Delete':'Hapus',cancel:en?'Cancel':'Batal',confirmDelete:en?'Confirm attachment deletion':'Konfirmasi hapus lampiran',reason:en?'Deletion reason':'Alasan penghapusan',edit:en?'Edit details':'Ubah rincian',preview:en?'Preview recap':'Pratinjau rekap'};
+const labels={upload:en?'Upload partner PL':'Upload PL mitra',close:en?'Close':'Tutup',create:'Download Packing List',recover:en?'Reload data':'Muat ulang data',reread:en?'Reread PL':'Baca ulang PL',view:en?'View Packing List':'Lihat Packing List',remove:en?'Delete':'Hapus',cancel:en?'Cancel':'Batal',confirmDelete:en?'Confirm attachment deletion':'Konfirmasi hapus lampiran',reason:en?'Deletion reason':'Alasan penghapusan',edit:en?'Edit details':'Ubah rincian',preview:en?'Preview recap':'Pratinjau rekap'};
 const clone=structuredClone,requests=[],unexpected=[],results=[],printed=[],downloads=[];
 const append=document.body.appendChild.bind(document.body),anchorClick=HTMLAnchorElement.prototype.click;
 document.body.appendChild=node=>{if(node instanceof HTMLIFrameElement&&node.srcdoc){printed.push(node.srcdoc);return node;}return append(node);};
@@ -65,6 +67,7 @@ globalThis.__autoApi={
  get:async(url,options)=>{
   record('GET',url);const p=new URL(url,'http://fixture.invalid').pathname;
   if(p==='/journeys/auto-j')return {data:clone(journey)};
+  if(p==='/journeys/auto-j/template-editor'){const selected=options?.params?.billId;return {data:clone({journey,scope:{billId:selected??null},bills:selected?bills.filter(b=>b.id===selected):bills.filter(b=>!b.archived),deadlines:{etaDate:null,storageUntil:null,demurrageFrom:null,emptyReturnDue:null},legacyDeadlines:[]})};}
   if(p==='/journeys')return {data:{data:[clone(journey)],total:1}};
   const m=p.match(/^\/bl-register\/([ab])(?:\/(.*))?$/),bill=m&&bills.find(b=>b.id===m[1]);
   if(bill&&!m[2]){if(failBillRead){failBillRead=false;throw Error('Committed fixture read failed');}return {data:clone(bill)};}
@@ -100,8 +103,8 @@ globalThis.__autoApi={
   if(url==='/operations/voyage-packing/draft-export'){
    record('POST',url,clone(body));check(options?.responseType==='blob','Draft workbook requested as bytes');
    check(JSON.stringify(Object.keys(body).sort())===JSON.stringify(['config','fingerprint','outputScope','selection']),'Exact read-only draft export body');
-   const expected=packing(body.selection,body.outputScope,body.config);check(expected.draft&&body.fingerprint===expected.fingerprint,'Draft export binds the latest draft preview');
-   return {data:new Blob(['synthetic draft workbook']),headers:{'content-disposition':'attachment; filename="DRAF-PL-AUTO-19.xlsx"'}};
+   const expected=packing(body.selection,body.outputScope,body.config);check(body.fingerprint===expected.fingerprint,'Read-only export binds the latest preview');
+   return {data:new Blob(['synthetic workbook']),headers:{'content-disposition':'attachment; filename="'+(expected.draft?'DRAF-':'')+'PL-AUTO-19.xlsx"'}};
   }
   if(url==='/operations/voyage-packing'){
    record('POST',url,clone(body));check(!attention(),'Partial document cannot publish');check(body.outputScope==='VOYAGE'||body.outputScope==='BILL','Publication retains document scope');check(body.confirmed===true,'Click submits final confirmation without a separate review checkbox');return {data:new Blob(['synthetic workbook'])};
@@ -123,8 +126,9 @@ globalThis.__autoApi={
  }
 };
 localStorage.setItem('scmu_user',JSON.stringify({id:'synthetic-auto-user',role:'SUPER_ADMIN'}));document.body.dataset.appTheme='light';
-function render(path='/shipments/auto-j?tab=bills'){flushSync(()=>root.render(<React.StrictMode><LanguageProvider key={++mount} initialLanguage={language}><AuthProvider><MemoryRouter initialEntries={[path]}><main className="app-workspace" style={{padding:24,minWidth:0}}><Routes><Route path="/shipments/:id" element={<JourneyDetail/>}/><Route path="/packing-lists" element={<JourneyPackingOverview/>}/></Routes></main></MemoryRouter></AuthProvider></LanguageProvider></React.StrictMode>));}
+function render(path='/shipments/auto-j?tab=bills',legacyId=null){flushSync(()=>root.render(<React.StrictMode><LanguageProvider key={++mount} initialLanguage={language}><AuthProvider><MemoryRouter initialEntries={[path]}><main className="app-workspace" style={{padding:24,minWidth:0}}><Routes><Route path="/shipments/:id" element={<JourneyDetail/>}/><Route path="/packing-lists" element={<JourneyPackingOverview/>}/></Routes>{legacyId&&<JourneyPackingEditor journeyId="auto-j" billId={legacyId} readOnly={!!journey.archived} onChanged={async()=>{await globalThis.__autoApi.get('/journeys/auto-j');}} onClose={()=>render()}/>}</main></MemoryRouter></AuthProvider></LanguageProvider></React.StrictMode>));}
 const pause=(ms=40)=>new Promise(r=>setTimeout(r,ms)),wait=async(fn,why)=>{for(let i=0;i<160;i++){if(fn())return;await pause();}throw Error('Timed out: '+why);};
+function standaloneVoyage(){flushSync(()=>root.render(<LanguageProvider key={++mount} initialLanguage={language}><AuthProvider><MemoryRouter><VoyagePacking initialIds={bills.filter(b=>!b.archived&&!b.deleted).map(b=>b.id)} lockSelection autoPreview outputScope="VOYAGE" expectedJourneyId="auto-j" onClose={()=>render()}/></MemoryRouter></AuthProvider></LanguageProvider>));}
 const text=e=>e?.textContent.trim(),buttons=(owner=document)=>[...owner.querySelectorAll('button')],button=(label,owner=document)=>buttons(owner).find(e=>text(e)===label||e.getAttribute('aria-label')===label),row=id=>[...document.querySelectorAll('tr[data-row-number]')].find(e=>e.textContent.includes('BL-AUTO-'+id.toUpperCase()));
 function check(ok,message){if(!ok)throw Error(message);}
 function setValue(element,value){check(element,'Native form control exists');const prototype=element instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,'value').set.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}));element.dispatchEvent(new Event('change',{bubbles:true}));}
@@ -135,7 +139,8 @@ const createPL=en?'Create Packing List':'Buat Packing List',openPL=en?'Open Pack
 const editor=()=>document.querySelector('[role=dialog] .pl-editor'),legacy=()=>editor()?.querySelector('[data-partner-packing-upload]');
 const packingCell=id=>[...row(id).querySelectorAll('td')].find(cell=>cell.querySelector('button')&&[createPL,openPL].some(name=>button(name,cell)));
 const modal=()=>[...document.querySelectorAll('[role=dialog]')].at(-1);
-async function openEditor(id){if(!editor()){const owner=row(id);await click(button(openPL,owner)?openPL:createPL,owner);await wait(editor,'exact B/L editor');}return editor();}
+// Retained standalone business consumer; never presented as a current voyage row entry.
+async function openEditor(id){if(!editor()){render('/shipments/auto-j?tab=bills',id);await wait(editor,'retained standalone B/L editor');}return editor();}
 async function openLegacy(id){await openEditor(id);await wait(legacy,'legacy controls inside editor');const panel=legacy().closest('details');if(!panel.open){panel.querySelector('summary').click();await pause();}return legacy();}
 async function upload(id,name){
  const owner=await openLegacy(id);await click(labels.upload,owner);
@@ -150,22 +155,22 @@ async function test(name,fn){if(onlyScenario&&!name.includes(onlyScenario))retur
 const onlyScenario=new URLSearchParams(location.search).get('scenario')||'';
 (async()=>{
  await test('no partner file per-BL and vessel preview use manual rows without upload',async()=>{
-  const cell=packingCell('a');check(cell&&buttons(cell).length===1&&button(createPL,cell),'Packing List cell has exactly one create action');
-  check(cell.textContent.includes(en?'Not created':'Belum dibuat')&&!cell.querySelector('input,details,a'),'Cell contains the not-created status, not attachment controls');
+  check(!document.querySelector('[data-column=packingList]')&&!packingCell('a'),'Retired Packing List column and row create/open actions are absent');
+  check(button(en?'Edit B/L':'Ubah B/L',row('a')),'Scoped edit is the row action');
   check(JSON.stringify([...new Set(requests.map(r=>r.method+' '+r.url))])===JSON.stringify(['GET /journeys/auto-j']),'No extra list mount APIs');
   await openEditor('a');check(editor().querySelector('iframe').srcdoc.includes('BL-SUMMARY-A'),'Editor uses current B/L data without upload');
-  check(requests.slice(requests.findIndex(r=>r.url==='/bl-register/a')).every(r=>r.method==='GET'&&r.url==='/bl-register/a'),'Opening uses only selected B/L reads');
+  check(requests.every(r=>r.method==='GET')&&!requests.some(r=>r.url.startsWith('/bl-register/b')),'Standalone opening only reads owned B/L and voyage');
   const controls=await openLegacy('a');
   for(const [scope,trigger,container] of [['BILL',labels.view,controls],['VOYAGE',labels.create,document]]){
    await click(trigger,container);await wait(()=>document.querySelector('[data-voyage-packing][data-stage=PREVIEW]'),'No-file '+scope+' preview');
    const preview=document.querySelector('[data-voyage-packing]');check(preview.textContent.includes('BL-SUMMARY-A')&&preview.textContent.includes('MANUAL-GOODS-A'),'No-file preview contains B/L/manual rows');
-   check(requests.filter(r=>r.url==='/operations/voyage-packing/preview').at(-1).body.outputScope===scope,'Exact no-file '+scope+' scope');check(posts().length===0&&bills[0].files.length===0,'Optional PL never fabricates upload');check(button(en?'Edit details':'Ubah rincian'),'Manual rows remain editable');
+   check(requests.filter(r=>r.url==='/operations/voyage-packing/preview').at(-1).body.outputScope===scope,'Exact no-file '+scope+' scope');check(posts().length===0&&bills[0].files.length===0,'Optional PL never fabricates upload');check(scope==='BILL'?button(en?'Edit details':'Ubah rincian'):!button(en?'Edit details':'Ubah rincian'),'Standalone bill edits remain; voyage output is download-only');
    check(!preview.querySelector('input[type=checkbox]'),'Complete manual source has no confirmation checkbox');
    const xls=en?'Download Excel':'Unduh Excel',pdf=en?'Print / Save PDF':'Cetak / Simpan PDF',start=downloads.length,printCount=printed.length;
    await click(xls);await wait(()=>downloads.length===start+1,'Complete workbook downloads');
    await click(pdf);await wait(()=>printed.length===printCount+1,'Complete PDF prints from the same publication');
    check(!printed.at(-1).includes('>DRAF<'),'Complete PDF has no draft marker');
-   check(requests.filter(r=>r.url==='/operations/voyage-packing'&&r.body.outputScope===scope).length===1,'Complete output publishes only once in the open session');
+   check(scope==='BILL'?requests.filter(r=>r.url==='/operations/voyage-packing'&&r.body.outputScope===scope).length===1:requests.filter(r=>r.url==='/operations/voyage-packing'&&r.body.outputScope===scope).length===0&&requests.some(r=>r.url==='/operations/voyage-packing/draft-export'),'Standalone complete bill publishes once; voyage only exports');
    await close();if(scope==='BILL')await close();
   }
  });
@@ -192,13 +197,13 @@ const onlyScenario=new URLSearchParams(location.search).get('scenario')||'';
   await click(labels.create);await wait(()=>document.querySelector('[data-voyage-packing][data-stage=PREVIEW]'),'actual VoyagePacking preview');
   const preview=document.querySelector('[data-voyage-packing]');for(const value of ['BL-AUTO-A','BL-AUTO-B','SOURCE-CONT-A','SOURCE-CONT-B','SOURCE-EXTRA-A','SOURCE-EXTRA-B','SOURCE-GOODS-A','SOURCE-GOODS-B','SOURCE-SEAL-a'])check(preview.textContent.includes(value),'Combined preview '+value);
   check(!document.querySelector('[data-bl-packing-workspace],[data-packing-field-checks],[data-packing-header]'),'No old wizard before vessel preview');
-  check(!document.querySelector('[data-voyage-packing] input[type=checkbox]'),'Source-first publication needs no routine review checkbox');check(!button(en?'Download Excel':'Unduh Excel').disabled,'Ready output enabled');await click(en?'Download Excel':'Unduh Excel');await wait(()=>requests.some(r=>r.url==='/operations/voyage-packing'),'Ready workbook published');
+  check(!document.querySelector('[data-voyage-packing] input[type=checkbox]'),'Source-first output needs no routine review checkbox');check(!button(en?'Download Excel':'Unduh Excel').disabled,'Ready output enabled');await click(en?'Download Excel':'Unduh Excel');await wait(()=>requests.some(r=>r.url==='/operations/voyage-packing/draft-export'),'Ready workbook exported read-only');check(!requests.some(r=>r.url==='/operations/voyage-packing'),'Voyage output never publishes');
   check(document.documentElement.scrollWidth<=innerWidth+1,'No horizontal page overflow');
  });
  await test('mixed partner and manual rows remain editable only for manual data and publish together',async()=>{
   await upload('a','mixed-A.png');await wait(()=>legacy()?.textContent.includes(en?'Ready to create PL':'Siap dibuat PL'),'Mixed partner source ready');
   bills.push(mkBill('b',11));journey.billCount=2;journey.containerCount=2;render();await mounted();await wait(()=>row('b'),'Mixed manual B visible');
-  await click(labels.create);await wait(()=>document.querySelector('[data-voyage-packing][data-stage=PREVIEW]'),'Mixed preview');
+  standaloneVoyage();await wait(()=>document.querySelector('[data-voyage-packing][data-stage=PREVIEW]'),'Retained standalone mixed preview');
   const preview=document.querySelector('[data-voyage-packing]');for(const value of ['SOURCE-CONT-A','SOURCE-EXTRA-A','BL-SUMMARY-B','MANUAL-GOODS-B'])check(preview.textContent.includes(value),'Mixed preview '+value);
   check(button(labels.edit),'Mixed preview exposes manual edit despite sourceFirst marker');await click(labels.edit);await wait(()=>document.querySelector('[data-voyage-packing][data-stage=EDIT]'),'Mixed edit stage');
   const edit=document.querySelector('[data-voyage-packing]'),manual=edit.querySelector('input[aria-label="'+(en?'Printed description':'Uraian cetak')+' BL-SUMMARY-B"]'),source=edit.querySelector('input[aria-label="'+(en?'Printed description':'Uraian cetak')+' SOURCE-CONT-A"]');
@@ -268,15 +273,15 @@ const onlyScenario=new URLSearchParams(location.search).get('scenario')||'';
   bills.push(mkBill('b',11));journey.billCount=2;journey.containerCount=2;
   bills[1].registerData.partnerPackingDocument={status:'PARTIAL',issues:['Unreadable source section'],groups:[{rows:[]}]};
   render();await mounted();await wait(()=>row('b'),'B row');
-  await click(createPL,row('a'));await wait(editor,'exact B/L editor');check(editor().textContent.includes('BL-AUTO-A')&&!editor().textContent.includes('BL-AUTO-B'),'Selected B/L alone in editor');
-  check(requests.some(r=>r.url==='/bl-register/a')&&!requests.some(r=>r.url==='/bl-register/b'),'Editor reads only its B/L');
-  const sender=[...editor().querySelectorAll('label')].find(e=>text(e.querySelector('span'))===(en?'Sender':'Pengirim'))?.querySelector('input');
-  setValue(sender,'UNSAVED EXAMPLE');await pause();check(editor().querySelector('iframe').srcdoc.includes('UNSAVED EXAMPLE'),'Actual dialog has a live document preview');
-  await click(labels.close,document.querySelector('[data-modal-panel] .modal-header'));await wait(()=>editor()?.textContent.includes(en?'Discard and close':'Tutup tanpa menyimpan'),'Dirty-close confirmation');
-  await click(en?'Discard and close':'Tutup tanpa menyimpan',editor());await wait(()=>!editor(),'Explicit discard closes');
+  await click(en?'Edit B/L':'Ubah B/L',row('a'));const scoped=()=>document.querySelector('[data-saved-shipment-template]');await wait(scoped,'exact scoped SavedShipmentEditor');check(scoped().querySelector('input[name=billNumber]')?.value==='BL-AUTO-A'&&!document.querySelector('[data-template-bill]'),'Selected B/L alone in editor');
+  check(requests.some(r=>r.url==='/journeys/auto-j/template-editor')&&!requests.some(r=>r.url==='/bl-register/b'),'Scoped envelope read and no sibling B/L');
+  const sender=scoped().querySelector('input[name=shipperName]');
+  setValue(sender,'UNSAVED EXAMPLE');await pause();check(sender.value==='UNSAVED EXAMPLE','Actual saved editor retains unsaved field');
+  await click(labels.close,document.querySelector('[data-modal-panel] .modal-header'));await wait(()=>button(en?'Discard changes':'Buang perubahan'),'Dirty-close confirmation');
+  await click(en?'Discard changes':'Buang perubahan');await wait(()=>!scoped(),'Explicit discard closes');
   await click(labels.create);await wait(()=>document.querySelector('[data-voyage-packing-bills]'),'Voyage includes all B/L');
   const roster=document.querySelector('[data-voyage-packing-bills]');check(roster.textContent.includes('BL-AUTO-A')&&roster.textContent.includes('BL-AUTO-B'),'Both active B/Ls are listed');
-  await click(en?'Complete PL':'Lengkapi PL',roster.querySelector('[data-bill-id="b"]'));await wait(editor,'Correction opens editor');check(editor().textContent.includes('BL-AUTO-B'),'Correction opens exact B/L');
+  await click(en?'Complete PL':'Lengkapi PL',roster.querySelector('[data-bill-id="b"]'));await wait(scoped,'Correction opens scoped saved editor');check(scoped().querySelector('input[name=billNumber]')?.value==='BL-AUTO-B','Correction opens exact B/L');
   await click(labels.close,document.querySelector('[data-modal-panel] .modal-header'));await wait(()=>document.querySelector('[data-voyage-packing-bills]'),'Closing correction returns to voyage');
   check(!requests.some(r=>r.url.includes('/packing-editor')||r.url==='/operations/voyage-packing'),'Open, edit and discard do not save or publish');
  });
@@ -286,8 +291,8 @@ const onlyScenario=new URLSearchParams(location.search).get('scenario')||'';
   render('/packing-lists');await click(en?'Open Packing List':'Buka Packing List');
   const roster=()=>document.querySelector('[data-voyage-packing-bills]');await wait(roster,'overview voyage roster');
   await click(en?'Complete PL':'Lengkapi PL',roster().querySelector('[data-bill-id="b"]'));
-  const editor=()=>document.querySelector('[role=dialog] .pl-editor');await wait(editor,'overview correction editor');
-  check(editor().textContent.includes('BL-AUTO-B')&&!editor().textContent.includes('BL-AUTO-A'),'Overview correction opens only the exact owner');
+  const editor=()=>document.querySelector('[role=dialog] .pl-editor');await wait(editor,'retained standalone overview correction editor');
+  check(editor().textContent.includes('BL-AUTO-B')&&!editor().textContent.includes('BL-AUTO-A'),'Retained overview correction opens only the exact owner');
   check(!roster(),'Only one workspace is open');
   await click(labels.close,document.querySelector('[data-modal-panel] .modal-header'));
   await wait(roster,'overview returns to same voyage');check(!editor()&&roster().querySelector('[data-bill-id="b"]'),'Correct owner stays in roster');
@@ -305,13 +310,13 @@ const onlyScenario=new URLSearchParams(location.search).get('scenario')||'';
   const saved={revision:'55ce1f0a-80e8-4ba1-b321-cb2bf4d077ea',source:{mode:'MANUAL'},sender:'SAVED-SENDER',groups:[{recipient:'SAVED-CONSIGNEE',containerNumber:'SAVED-CONT',seal:'SAVED-SEAL',containerType:'40',items:[{description:'SAVED-GOODS',quantity:0,unit:'BOX'}]}]};
   bills[0].registerData.packingEditor=saved;const other=mkBill('b',11);other.registerData.packingEditor=clone(saved);other.registerData.packingEditor.groups[0].items[0].unit=null;bills.push(other);
   render();await mounted();await wait(()=>row('b'),'second row');
-  for(const [id,status] of [['a',en?'Ready to print':'Siap dicetak'],['b',en?'Draft':'Draf']]){const cell=packingCell(id);check(cell&&buttons(cell).length===1&&button(openPL,cell)&&cell.textContent.includes(status),'Correct saved row state '+id);}
+  for(const id of ['a','b'])check(!packingCell(id)&&button(en?'Edit B/L':'Ubah B/L',row(id)),'No obsolete PL state column; scoped edit retained '+id);
   await openEditor('a');check(editor().querySelector('iframe').srcdoc.includes('SAVED-GOODS')&&!editor().querySelector('iframe').srcdoc.includes('BL-SUMMARY-A'),'Saved revision, including explicit zero, overrides B/L cargo');check(requests.every(r=>r.method==='GET')&&!requests.some(r=>r.url.includes('/packing-editor')),'No extraction or write on opening');
  });
  await test('already read legacy data never substitutes B/L cargo',async()=>{
   const b=bills[0];b.files=[{id:'legacy-doc',category:'PACKING_LIST',originalName:'READ-PARTNER.png',filename:'partner.png',mimeType:'image/png'}];
   b.registerData.partnerPackingDocument={sourceFileId:'legacy-doc',status:'READY',sourceHeader:{senderName:'PARTNER-ONLY'},containers:[{number:'PARTNER-CONT',seal:'REAL-SEAL',size:'40'}],groups:[{containerNumber:'PARTNER-CONT',recipientName:'REAL-RECIPIENT',dataLevel:'DETAIL',items:[{description:'ALREADY-READ-CARGO',packages:3,packageUnit:'SAK'},{description:'SECOND-ITEM',packages:0,packageUnit:'BOX'}]}]};
-  render();await mounted();const cell=packingCell('a');check(cell&&buttons(cell).length===1&&button(openPL,cell)&&!cell.textContent.includes(en?'Ready to print':'Siap dicetak'),'Legacy record has one open action and no unverified readiness');
+  render();await mounted();check(!packingCell('a')&&button(en?'Edit B/L':'Ubah B/L',row('a')),'Legacy record does not restore retired Packing List column');
   await openEditor('a');const html=editor().querySelector('iframe').srcdoc;
   for(const fact of ['PARTNER-ONLY','PARTNER-CONT','ALREADY-READ-CARGO','3 SAK','SECOND-ITEM','0 BOX','REAL-RECIPIENT'])check(html.includes(fact),'Legacy detail is populated: '+fact);
   check(!html.includes('BL-SUMMARY-A')&&!button(en?'Save packing list':'Simpan PL',editor()),'No silent B/L substitution or lossy promotion');
