@@ -14,6 +14,10 @@ Tidak ada banner kelengkapan agregat sebagai syarat tambahan. Validasi formulir/
 
 ## Packing List seragam dari B/L Tanto, SPIL, dan Temas
 
+Editor **Tambah pengiriman** tidak memuat antrean unggahan lama. PDF dan Excel merupakan sumber form yang sama, bukan pekerjaan unggahan terpisah. Koreksi historis tetap tersedia melalui **Pemulihan unggahan lama (opsional)** di luar editor; sumber lama baru dimuat jika pemulihan dibuka secara sengaja. Menutup dan membuka editor baru tidak otomatis membaca atau menghapus antrean lama.
+
+Jika server memastikan sumber sementara hilang atau kedaluwarsa **sebelum penulisan**, hanya referensi lampiran yang dilepas; isian, koreksi kontainer, dan rincian PDF/Excel tetap ada. Unggah pengganti atau simpan secara eksplisit tanpa lampiran tersebut. Respons simpan yang belum pasti tetap harus diperiksa, bukan dianggap gagal. **Buang perubahan** meminta pembersihan staging milik pengguna yang belum disimpan melalui antrean pembersihan berbasis referensi; tidak langsung menghapus file fisik atau dokumen bisnis yang sudah tersimpan.
+
 Unggah B/L baru, periksa hasil pembacaan dan file asli, lalu simpan pada pengiriman yang tepat. Rekap kapal memakai satu format **PACKING LIST KANTOR C**, tetapi rincian sumber tetap dibedakan:
 
 - **Tanto:** tabel barang dan berat dibaca per kontainer. Tipe asli dipertahankan. Angka berat tanpa satuan tidak dikonversi menjadi kg atau ton; perbedaan segel pada kolom dengan catatan muatan tetap ditandai.

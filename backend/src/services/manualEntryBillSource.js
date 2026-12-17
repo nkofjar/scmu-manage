@@ -14,13 +14,17 @@ const splitProofs = new Map(); // Bounded cache of classification only, keyed by
 const splitEvidence = Symbol('split B/L evidence');
 const hashOf = bytes => createHash('sha256').update(bytes).digest('hex');
 const sourceError = (message,status=409) => Object.assign(new Error(message), {status,manualEntryStageError:true});
+const unavailable = (message,sessionId,status=409) => Object.assign(sourceError(message,status), {
+  manualEntryUnavailable:{kind:'BL',sessionId},
+});
 
 async function sessionFor(tx,user,id) {
   const session = await tx.bLImportSession.findUnique({where:{id}});
-  if (!session || session.createdById !== user.id || session.extracted?.batch !== true || session.extracted.kind != null || session.extracted.sourceBillId != null || session.extracted.sourceFileId != null) {
+  if (!session) throw unavailable('Pratinjau PDF B/L tidak ditemukan. Unggah kembali file.',id,404);
+  if (session.createdById !== user.id || session.extracted?.batch !== true || session.extracted.kind != null || session.extracted.sourceBillId != null || session.extracted.sourceFileId != null) {
     throw sourceError('Pratinjau PDF B/L tidak ditemukan. Unggah kembali file.',404);
   }
-  if (!(session.expiresAt > new Date())) throw sourceError('Pratinjau PDF B/L kedaluwarsa. Unggah kembali file.',410);
+  if (!(session.expiresAt > new Date())) throw unavailable('Pratinjau PDF B/L kedaluwarsa. Unggah kembali file.',id,410);
   if (session.extracted.saved) throw sourceError('Sumber PDF B/L sudah disimpan. Unggah kembali file.');
   if (session.extracted.split) throw sourceError('PDF ini sudah dipisahkan. Gunakan dokumen hasil pemisahan.');
   if (session.mimeType !== PDF) throw sourceError('Gunakan PDF sebagai sumber B/L.',415);
@@ -44,7 +48,7 @@ async function verifyBytes(session) {
     if (bytes.length !== session.size || bytes.subarray(0,5).toString() !== '%PDF-' || hashOf(bytes) !== session.hash) throw sourceError(changed);
     return {filename,bytes};
   } catch (error) {
-    if (error.code === 'ENOENT') throw sourceError(changed);
+    if (error.code === 'ENOENT') throw unavailable(changed,session.id);
     throw error;
   } finally {
     if (handle) await handle.close();
@@ -104,21 +108,27 @@ async function splitParent(tx,user,child) {
   const split = child.extracted.splitSource;
   if (!split) return null;
   const parent = await tx.bLImportSession.findUnique({where:{id:split.sessionId}});
-  const manifest = parent?.extracted?.split;
+  if (!parent) throw unavailable('PDF asli sebelum dipisahkan tidak tersedia atau berubah. Unggah kembali file.',child.id);
+  const manifest = parent.extracted?.split;
   let range;
   if (Array.isArray(manifest?.children) && typeof manifest.key === 'string') {
     const index = manifest.children.findIndex(entry=>entry.id === child.id);
     const ranges = JSON.parse(manifest.key);
     if (index >= 0 && Array.isArray(ranges) && ranges.length === manifest.children.length) range = ranges[index];
   }
-  if (!parent || parent.createdById !== user.id || parent.extracted?.batch !== true || parent.extracted.kind != null ||
+  if (parent.createdById !== user.id || parent.extracted?.batch !== true || parent.extracted.kind != null ||
       parent.extracted.splitSource || parent.extracted.saved || parent.mimeType !== PDF || parent.filename === child.filename ||
       parent.filename !== split.filename || parent.originalName !== split.originalName || parent.hash !== split.hash ||
       manifest?.pageCount !== split.pageCount || range?.start !== split.startPage || range?.end !== split.endPage ||
-      split.endPage > split.pageCount || !(parent.expiresAt > new Date())) {
+      split.endPage > split.pageCount) {
     throw sourceError('PDF asli sebelum dipisahkan tidak tersedia atau berubah. Unggah kembali file.');
   }
-  await verifyBytes(parent);
+  if (!(parent.expiresAt > new Date())) throw unavailable('PDF asli sebelum dipisahkan kedaluwarsa. Unggah kembali file.',child.id);
+  try { await verifyBytes(parent); }
+  catch (error) {
+    if (error.manualEntryUnavailable) throw unavailable(error.message,child.id,error.status);
+    throw error;
+  }
   return parent;
 }
 

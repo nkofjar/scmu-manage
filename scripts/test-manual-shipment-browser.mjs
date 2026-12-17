@@ -9,6 +9,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkPage } from './browser-check.mjs';
+import { execFileSync } from 'node:child_process';
+// Keep ownership regressions bounded while exercising the real mounted store.
+execFileSync(process.execPath,[fileURLToPath(new URL('./test-manual-source-ledger.mjs',import.meta.url))],{stdio:'inherit'});
 
 const root = fileURLToPath(new URL('../frontend/', import.meta.url));
 const require = createRequire(new URL('../frontend/package.json', import.meta.url));
@@ -21,7 +24,7 @@ await mkdir(output, { recursive: true });
 const chrome = process.env.SCMU_TEST_BROWSER || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/snap/bin/chromium');
 await access(chrome);
 process.chdir(root);
-const tracked = ['App.jsx', 'pages/Shipments/Journeys.jsx', 'pages/BL/DocumentBatch.jsx', 'pages/BL/ShipmentBatchWorkspace.jsx', 'pages/BL/shipmentBatchWorkspace.css', 'pages/BL/ManualShipmentEntry.jsx', 'pages/BL/manualShipmentModel.mjs', 'pages/BL/manualShipmentText.mjs', 'pages/BL/packingListEditorModel.mjs', 'pages/BL/packingPhotoPrint.mjs', 'pages/BL/registerModel.mjs', 'i18n/bl.mjs', 'i18n/LanguageContext.jsx', 'components/jpt/Workspace.jsx', 'components/jpt/DocumentPreview.jsx','pages/BL/BLPageSplit.jsx'];
+const tracked = ['App.jsx', 'pages/Shipments/Journeys.jsx', 'pages/BL/DocumentBatch.jsx', 'pages/BL/ShipmentBatchWorkspace.jsx', 'pages/BL/shipmentBatchWorkspace.css', 'pages/BL/ManualShipmentEntry.jsx', 'pages/BL/manualShipmentModel.mjs', 'pages/BL/shipmentSourceLedger.mjs', 'pages/BL/manualShipmentText.mjs', 'pages/BL/packingListEditorModel.mjs', 'pages/BL/packingPhotoPrint.mjs', 'pages/BL/registerModel.mjs', 'i18n/bl.mjs', 'i18n/LanguageContext.jsx', 'components/jpt/Workspace.jsx', 'components/jpt/DocumentPreview.jsx','pages/BL/BLPageSplit.jsx'];
 const fingerprint = async () => Object.fromEntries(await Promise.all(tracked.map(async file => [file,
   await readFile(path.join(root, 'src', file)).then(data => createHash('sha256').update(data).digest('hex'), error => { if (error.code !== 'ENOENT') throw error; return 'absent'; }),
 ])));
@@ -62,6 +65,7 @@ function syntheticApi() {
         return {data:{sessionId:qualifying}};
       }
       const splitRead=url.match(/^\/bl-imports\/batch\/([^/]+)$/)?.[1];
+      if (splitRead==='retained-legacy-draft') throw error(404,{message:'Pratinjau unggahan tidak ditemukan.'});
       if (splitRead && state.splitReadback?.has(splitRead)) return {data:copy(state.splitReadback.get(splitRead))};
       if (/^\/journeys\/5e044947-4269-46af-947d-/.test(url) && !url.endsWith('/deadlines')) { const id=url.split('/').at(-1);return {data:{id,bills:[],files:[],origins:[],data:{periodConfirmed:true},number:id}}; }
       if (/^\/journeys\/(?:5e044947-4269-46af-947d-[a-f0-9]{12}|navigation-fixture)\/deadlines(?:\?|$)/.test(url)) return {data:{}};
@@ -75,10 +79,10 @@ function syntheticApi() {
       return deny('GET', url);
     },
     async post(url, body) {
-      if (url === '/bl-imports/batch/file' || url === endpoint + '/packing-source') {
+      if (url === '/journeys/manual-entry/pdf-source' || url === endpoint + '/packing-source') {
         const file = body.get('file');
         if (!(body instanceof FormData) || Array.from(body.keys()).join() !== 'file' || !(file instanceof File) || !file.name.startsWith('SYNTHETIC-')) throw Error('Unexpected source');
-        const fileName = file.name, bytes = await file.text(), isBL = url === '/bl-imports/batch/file';
+        const fileName = file.name, bytes = await file.text(), isBL = url === '/journeys/manual-entry/pdf-source';
         if (bytes !== (isBL ? originalPdf(fileName) : 'offline excel bytes ' + fileName)) throw Error('Only synthetic sources allowed');
         state.calls.push({ method:'POST',url,fileName });
         if (state.fileGates?.[fileName]) await state.fileGates[fileName];
@@ -101,6 +105,17 @@ function syntheticApi() {
       }
       if (url === endpoint) (state.exactCommands ||= []).push(JSON.stringify(body));
       state.calls.push({ method:'POST',url,body:body?.bills?.[0]?.packingList?.groups?.[0]?.items?.length > 100 ? {operationId:body.operationId} : copy(body) });
+      if(url===endpoint+'/staging/discard') {
+        const ids=body.sessionIds;
+        const invalid=reason=>{state.forbidden.push(['POST',url,reason]);throw Error(reason);};
+        if(Object.keys(body).join()!=='sessionIds'||!Array.isArray(ids)||!ids.length||ids.length>100||new Set(ids).size!==ids.length)invalid('Cleanup requires 1..100 unique source IDs');
+        const claimed=new Set((state.exactCommands||[]).map(value=>JSON.parse(value)).filter(command=>state.jobs.has(command.operationId)).flatMap(command=>command.bills.flatMap(row=>[row.blSourceSessionId,row.packingSourceSessionId]).filter(Boolean)));
+        if(ids.some(id=>claimed.has(id)))invalid('Must not clean a potentially claimed source');
+        for(const id of ids)if([...state.uploads.values()].some(row=>row.splitSource?.sessionId===id))invalid('Split children must retire before their parent');
+        for(const id of ids)if(!state.uploads.has(id)&&!state.packingSources.has(id))invalid('Unknown or repeated cleanup source');
+        for(const id of ids){state.uploads.delete(id);state.packingSources.delete(id);}
+        return {data:{discardedSessionIds:ids,missingSessionIds:[],cleanupPending:true}};
+      }
       if (url === '/bl-imports/batch/'+idFor('split-bl')+'/split') {
         if (JSON.stringify(body.ranges)!==JSON.stringify([{start:1,end:1},{start:2,end:2}])) return deny('POST',url);
         const parent = state.uploads.get(idFor('split-bl'));
@@ -212,6 +227,7 @@ async function exercise(language) {
     equal(location.pathname, '/bl-register', 'legacy route redirects to mounted register');
     verify(visible(manual()) && !button(buttons.manual) && !button(buttons.upload), 'unified workspace opens directly without shipment source modes');
     verify(!dialog().querySelector('[data-batch-summary]') && dialog().querySelector('[data-packing-editor-paper]'), 'KANTOR C placeholder is the default preview');
+    verify(!dialog().querySelector('[data-batch-drafts]')&&!state.calls.some(call=>call.method==='GET'&&call.url.startsWith('/bl-imports/batch/')),'new editor neither mounts nor hydrates the legacy upload queue');
     equal(manual().querySelectorAll('[name="origin"]').length, 1, 'exactly one voyage-owned origin');
     verify(!field('billNumber') && !field('blFile') && !field('packingFile'), 'no source pickers without a B/L');
     await readPaper(['PENGIRIM','PENERIMA'],[]);
@@ -535,7 +551,16 @@ async function exercise(language) {
     await click(replay);
     await wait(()=>!dialog(),'verified exact replay closes the editor');
     verify(state.exactCommands[8]===state.exactCommands[6],'successful replay uses the same exact command');
-    verify(!state.forbidden.length&&writes().every(c=>[endpoint,endpoint+'/packing-source','/journeys/editable-voyage','/bl-imports/batch/file','/bl-imports/batch/'+idFor('split-bl')+'/split'].includes(c.url)),'zero publication, grouping, or other write endpoints');
+    await goList();await openManual();await click(buttons.add);
+    const cleanupBefore=state.calls.filter(c=>c.url===endpoint+'/staging/discard').length;
+    const releaseDiscard=setGate('SYNTHETIC-discard.pdf');
+    dataFile(field('blFile'),'SYNTHETIC-discard.pdf',true);
+    await wait(()=>writes().some(c=>c.fileName==='SYNTHETIC-discard.pdf'),'discard upload is in flight');
+    await click(buttons.close);await click(tr('Buang perubahan','Discard changes'));releaseDiscard();
+    await wait(()=>state.calls.filter(c=>c.url===endpoint+'/staging/discard').length>cleanupBefore,'late discarded upload is retired');
+    equal(state.calls.filter(c=>c.url===endpoint+'/staging/discard').at(-1).body.sessionIds,[idFor('discard-bl')],'cleanup names only the returned source from the discarded form');
+    await openManual();verify(!field('billNumber'),'discard leaves a fresh form and no upload queue');
+    verify(!state.forbidden.length&&writes().every(c=>[endpoint,endpoint+'/staging/discard',endpoint+'/packing-source','/journeys/editable-voyage','/journeys/manual-entry/pdf-source','/bl-imports/batch/'+idFor('split-bl')+'/split'].includes(c.url)),'zero publication, grouping, or other write endpoints');
     return {ok:true,checks,calls:state.calls};
   } catch (error) { return { ok: false, checks, calls: state.calls.map(({body,...call})=>call), error: error.stack }; }
 }
@@ -550,6 +575,7 @@ globalThis.manualTrace = ${process.argv.includes('--trace')};
 localStorage.clear(); sessionStorage.clear();
 localStorage.setItem('scmu_language', language);
 localStorage.setItem('scmu_user', JSON.stringify({id:'synthetic-manual-user',role:'ADMIN'}));
+sessionStorage.setItem('scmu_document_batch_synthetic-manual-user_new_shipments',JSON.stringify({version:2,drafts:[{id:'legacy-job',rows:[{id:'retained-legacy-draft',originalName:'SYNTHETIC-legacy.pdf',fields:{billNumber:'Retained correction'}}]}]}));
 history.replaceState(null, '', '/bl-register/new');
 createRoot(document.getElementById('root')).render(<React.StrictMode><App/></React.StrictMode>);
 (${exercise.toString()})(language).then(result => {

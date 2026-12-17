@@ -21,7 +21,7 @@ await mkdir(output,{recursive:true});
 const chrome=process.env.SCMU_TEST_BROWSER||'C:/Program Files/Google/Chrome/Application/chrome.exe';
 await access(chrome);
 process.chdir(path.join(root,'frontend')); // Tailwind must discover the real frontend config.
-const sourceFiles=['frontend/src/App.jsx','frontend/src/pages/Shipments/Journeys.jsx','frontend/src/pages/Shipments/JourneyDetail.jsx','frontend/src/pages/BL/ManualShipmentEntry.jsx','frontend/src/pages/BL/manualShipmentModel.mjs','frontend/src/pages/BL/manualShipmentText.mjs','frontend/src/pages/BL/DocumentBatch.jsx','frontend/src/pages/BL/ShipmentBatchWorkspace.jsx','frontend/src/pages/BL/shipmentBatchWorkspace.css','frontend/src/pages/BL/CargoMappingReview.jsx','frontend/src/pages/BL/cargoMappingModel.mjs','frontend/src/i18n/registerEnglish.mjs','frontend/src/i18n/bl.mjs','frontend/src/i18n/workspace.mjs','frontend/src/components/jpt/Workspace.jsx','frontend/src/components/jpt/DocumentPreview.jsx','frontend/src/pages/Shipments/JourneyImportGroups.jsx'];
+const sourceFiles=['frontend/src/App.jsx','frontend/src/pages/Shipments/Journeys.jsx','frontend/src/pages/Shipments/JourneyDetail.jsx','frontend/src/pages/BL/ManualShipmentEntry.jsx','frontend/src/pages/BL/manualShipmentModel.mjs','frontend/src/pages/BL/shipmentSourceLedger.mjs','frontend/src/pages/BL/manualShipmentText.mjs','frontend/src/pages/BL/DocumentBatch.jsx','frontend/src/pages/BL/ShipmentBatchWorkspace.jsx','frontend/src/pages/BL/shipmentBatchWorkspace.css','frontend/src/pages/BL/CargoMappingReview.jsx','frontend/src/pages/BL/cargoMappingModel.mjs','frontend/src/i18n/registerEnglish.mjs','frontend/src/i18n/bl.mjs','frontend/src/i18n/workspace.mjs','frontend/src/components/jpt/Workspace.jsx','frontend/src/components/jpt/DocumentPreview.jsx','frontend/src/pages/Shipments/JourneyImportGroups.jsx'];
 const fingerprint=async()=>Object.fromEntries(await Promise.all(sourceFiles.map(async file=>[file,createHash('sha256').update(await readFile(path.join(root,file))).digest('hex')])));
 const sourceAtStart=await fingerprint();
 
@@ -80,6 +80,21 @@ const button=(label,scope=document)=>[...scope.querySelectorAll('button')].find(
 const click=async(label,scope=document)=>{await wait(()=>{const n=button(label,scope);return n&&!n.disabled;},label);button(label,scope).click();await pause(80);};
 const dialog=()=>[...document.querySelectorAll('[role="dialog"]')].at(-1);
 const count=url=>state.calls.filter(call=>call.url===url).length;
+const legacyMethods=Object.fromEntries(['getItem','setItem','removeItem','clear'].map(method=>[method,Storage.prototype[method]]));
+const legacyValue=()=>legacyMethods.getItem.call(sessionStorage,key);
+const legacyReads=()=>state.calls.filter(call=>call.method==='GET'&&call.url.startsWith('/bl-imports/')).length;
+const watchLegacy=()=>{
+ state.legacyStorage={reads:0,writes:0};state.legacyReadsAtWatch=legacyReads();
+ for(const method of ['getItem','setItem','removeItem','clear']){
+  const original=legacyMethods[method];
+  Storage.prototype[method]=function(...args){if(this===sessionStorage&&(method==='clear'||args[0]===key))state.legacyStorage[method==='getItem'?'reads':'writes']++;return original.apply(this,args);};
+ }
+};
+const untouchedLegacy=(seed,stage)=>{
+ check(legacyReads()===state.legacyReadsAtWatch,stage+': no legacy source GET');
+ check(state.legacyStorage.reads===0&&state.legacyStorage.writes===0,stage+': no legacy storage reads or mutations');
+ check(legacyValue()===seed,stage+': exact legacy storage preserved');
+};
 const geometry=stage=>{
  const d=dialog(),r=d?.getBoundingClientRect();
  check(document.documentElement.scrollWidth<=innerWidth+1,stage+': no page horizontal overflow');
@@ -96,7 +111,8 @@ const upload=async name=>{
 const immediate=()=>{
  check(!!document.querySelector('[data-journey-list]'),'real /bl-register Journeys route mounted');
  check(!!dialog().querySelector('[data-manual-shipment]')&&!!dialog().querySelector('[data-packing-editor-paper]'),'first opens unified data and KANTOR C');
- check(!dialog().querySelector('[data-document-batch]')&&!dialog().querySelector('[data-batch-summary]'),'no legacy queue or draft summary in the new create form');
+ check(!dialog().querySelector('[data-document-batch]')&&!dialog().querySelector('[data-batch-summary]')&&!dialog().querySelector('[data-batch-drafts]'),'no legacy queue or draft summary in the new create form');
+ check(!document.querySelector('[data-legacy-upload-recovery]')&&!button(tr('Lanjutkan draf unggahan lama','Continue older upload draft'),dialog()),'legacy recovery is absent while the unified editor is open');
  geometry('direct editor');
 };
 const openNew=async()=>{const before=state.calls.filter(call=>call.method!=='GET').length;await click(tr('Tambah pengiriman','Add shipment'));immediate();check(state.calls.filter(call=>call.method!=='GET').length===before,'opening editor is not a write');};
@@ -129,7 +145,23 @@ const seedDraft=(id, name, unknown=false)=>{
  const row={id,originalName:name,mimeType:'application/pdf',documentType:unknown?'UNKNOWN':'BILL_OF_LADING',fields:{billNumber:'TEST-BL-'+id,vesselName:'Synthetic vessel',voyageNumber:'37/26',portOfDischarge:'Synthetic port',containers:[{number:'TEST-C1',seal:'SEAL-C1',containerType:'20GP'}],carrierName:'TEMAS',cargoGroups:[{id:'g1',containerType:'20GP',containerCount:1,description:'SYNTHETIC CARGO',sourceWeight:'22650',sourceWeightUnit:'KG',mappingStatus:'SUGGESTED',containerNumbers:['TEST-C1']}]},warnings:[],targets:[]};
  state.sessions.set(id,{...row,bytes:new Blob([originalText(name)],{type:row.mimeType})});return row;
 };
-const handoff=()=>click(tr('Lanjutkan draf unggahan lama','Continue older upload draft'),dialog());
+const closeUnified=async()=>{
+ await click(tr('Tutup','Close'),dialog());
+ await wait(()=>!dialog()||button(tr('Simpan draf dan tutup','Keep draft and close'),dialog()),'unified close or draft prompt');
+ if(dialog())await click(tr('Simpan draf dan tutup','Keep draft and close'),dialog());
+ await wait(()=>!dialog(),'unified editor closes to list');
+ check(!!document.querySelector('[data-journey-list]'),'closing unified editor returns to list');
+};
+const handoff=async(seed)=>{
+ if(dialog()?.querySelector('[data-manual-shipment]'))await closeUnified();
+ check(!dialog(),'legacy recovery starts outside the unified editor');
+ await wait(()=>document.querySelector('details[data-legacy-upload-recovery]'),'optional legacy recovery disclosure');
+ const disclosure=document.querySelector('details[data-legacy-upload-recovery]'),summary=disclosure.querySelector('summary');
+ check(visible(summary)&&summary.textContent.trim()===tr('Pemulihan unggahan lama (opsional)','Older upload recovery (optional)'),'translated optional recovery summary');
+ if(seed!==undefined){check(!disclosure.open&&!disclosure.querySelector('[data-batch-drafts]'),'legacy recovery is collapsed and not hydrated');untouchedLegacy(seed,'before explicit recovery');}
+ if(!disclosure.open){summary.click();await wait(()=>disclosure.open,'explicit recovery disclosure opens');}
+ await click(tr('Lanjutkan draf unggahan lama','Continue older upload draft'),disclosure);
+};
 (async()=>{try{
  if(capture==='journey'){
   mount();await wait(()=>document.querySelector('[data-journey-detail]'),'actual existing journey route');
@@ -148,22 +180,31 @@ const handoff=()=>click(tr('Lanjutkan draf unggahan lama','Continue older upload
  if(capture.startsWith('slow-')){
   const saved=seedDraft('slow-draft','SYNTHETIC-parked.pdf');let release;state.restoreGate=new Promise(resolve=>{release=resolve;});
   const seed=JSON.stringify({version:2,drafts:[{id:'parked',rows:[saved]}]});sessionStorage.setItem(key,seed);
-  mount();
+  watchLegacy();mount();
   if(capture==='slow-click')await openNew();else {await wait(()=>dialog(),'auto-open does not wait for parked draft');immediate();}
-  await wait(()=>count('/bl-imports/batch/slow-draft')>0,'parked draft read is pending');
+  await pause(150);untouchedLegacy(seed,'slow source before manual edit');
   const form=dialog().querySelector('[data-manual-shipment]');setInput(form,'vesselName','Manual during restore');await pause(70);
-  check(sessionStorage.getItem(key)===seed,'Pending restore does not overwrite parked storage');
-  release();await wait(()=>document.querySelector('[data-batch-drafts]')?.textContent.includes(saved.originalName),'Parked draft appears when ready');
-  check(form.querySelector('input').value==='Manual during restore','Restoration does not replace unified form');
+  untouchedLegacy(seed,'manual edit while source would be pending');
+  release();await pause(200);
+  check(!document.querySelector('[data-batch-drafts]')&&!document.querySelector('[data-document-batch]'),'source readiness never hydrates legacy drafts in unified editor');
+  check(form.querySelector('[name=vesselName]').value==='Manual during restore','source readiness does not replace unified form');
+  untouchedLegacy(seed,'after slow source release');
+  await closeUnified();
+  const disclosure=document.querySelector('details[data-legacy-upload-recovery]');check(disclosure&&!disclosure.open&&!disclosure.querySelector('[data-batch-drafts]'),'closing editor leaves recovery collapsed and unmounted');
+  untouchedLegacy(seed,'closed editor before recovery opt-in');
+  await openNew();check(dialog().querySelector('[name=vesselName]').value==='Manual during restore','reopening preserves manual values without legacy recovery');
+  untouchedLegacy(seed,'reopened unified editor');
   check(count('/journeys/manual-entry')===0,'No implicit manual submission');finish(capture);return;
  }
  const first=seedDraft('synthetic-1','SYNTHETIC-saved.pdf',true);
  const second=seedDraft('synthetic-2','SYNTHETIC-unsaved.pdf');
  const other=seedDraft('synthetic-3','SYNTHETIC-other.pdf');
- sessionStorage.setItem(key,JSON.stringify({version:2,drafts:[{id:'saved-job',rows:[first]},{id:'unfinished-job',rows:[second,other]}]}));
- mount();await openNew();
+ const seed=JSON.stringify({version:2,drafts:[{id:'saved-job',rows:[first]},{id:'unfinished-job',rows:[second,other]}]});sessionStorage.setItem(key,seed);
+ watchLegacy();mount();await openNew();untouchedLegacy(seed,'new editor before explicit legacy recovery');
  setInput(dialog().querySelector('[data-manual-shipment]'),'vesselName','Keep this unified draft');await pause(50);
- await handoff();await wait(()=>dialog().querySelector('[data-document-batch]')?.textContent.includes('SYNTHETIC-saved.pdf'),'explicit handoff opens only the selected old draft');
+ untouchedLegacy(seed,'manual draft remains independent');
+ await handoff(seed);await wait(()=>dialog()?.querySelector('[data-document-batch]')?.textContent.includes('SYNTHETIC-saved.pdf'),'explicit handoff opens only the selected old draft');
+ check(state.legacyStorage.reads>0&&count('/bl-imports/batch/synthetic-1')===1,'legacy storage and source read only after explicit disclosure');
  check(!dialog().querySelector('[data-manual-shipment]')&&!dialog().querySelector('input[type=file]'),'old handoff cannot start a new upload');
  check(button(tr('Lanjutkan ke pengelompokan','Continue to grouping'),dialog()).disabled,'grouping blocked before review');
  if(!await review('Corrected synthetic vessel'))return;
@@ -174,14 +215,15 @@ const handoff=()=>click(tr('Lanjutkan draf unggahan lama','Continue older upload
  const sr=save.getBoundingClientRect();check(sr.left>=0&&sr.right<=innerWidth&&sr.top>=0&&sr.bottom<=innerHeight,'primary Save remains inside viewport');
  if(capture==='grouping'){finish('grouping');return;}
  const listReads=state.refreshes;await click(tr('Simpan','Save'),dialog());
- await wait(()=>dialog()?.querySelector('[data-manual-shipment]')&&document.querySelector('[data-batch-receipt]')&&state.refreshes>listReads,'legacy save closes child modal, shows receipt and reloads list');
+ await wait(()=>!dialog()&&document.querySelector('[data-batch-receipt]')&&state.refreshes>listReads,'legacy save returns to list, shows receipt and reloads list');
+ check(!!document.querySelector('[data-journey-list]')&&!document.querySelector('[data-manual-shipment]'),'legacy save does not automatically reopen unified editor');
  check(count('/bl-imports/batch/commit')===1&&count('/journeys/manual-entry')===0,'one legacy commit and no unified submission');
  check(state.refreshes===listReads+1,'saved list refreshed once');
- check(dialog().querySelector('[name=vesselName]').value==='Keep this unified draft','handoff save preserves unified values');
  const receipt=document.querySelector('[data-batch-receipt]');check(receipt.textContent.includes(tr('Pengiriman dan dokumen berhasil disimpan.','Shipment and documents saved.')),'translated success receipt visible');check(receipt.querySelector('a').getAttribute('href')==='/shipments/synthetic-journey?tab=summary','receipt links to saved shipment');
  const committed=state.calls.find(c=>c.url==='/bl-imports/batch/commit');check(committed.body.fields.cargoMappingAccepted===true&&!committed.body.fields.cargoMappingAcceptance,'save sends explicit acceptance without audit forgery');check(committed.body.fields.vesselName==='Corrected synthetic vessel','review correction reaches save payload');check(state.sessions.get('synthetic-1').saved.billIds[0]==='synthetic-bill','synthetic save state independently read back');
  if(capture==='receipt'){finish('receipt');return;}
- await handoff();await wait(()=>dialog().querySelector('[data-document-batch]')?.textContent.includes('SYNTHETIC-unsaved.pdf'),'other parked job opens');
+ await openNew();check(dialog().querySelector('[name=vesselName]').value==='Keep this unified draft','reopened unified editor preserves values after legacy save');
+ await handoff();await wait(()=>dialog()?.querySelector('[data-document-batch]')?.textContent.includes('SYNTHETIC-unsaved.pdf'),'other parked job opens');
  check(!dialog().textContent.includes('SYNTHETIC-saved.pdf')&&!dialog().querySelector('[data-pagination]'),'no completed row or short pagination in second job');
  const sourceButton=name=>[...dialog().querySelectorAll('[data-document-batch] button')].find(n=>visible(n)&&n.textContent.trim()===tr('Periksa','Review')&&[n.closest('tr'),n.closest('article')].some(row=>row?.textContent.includes(name)));
  const firstButton=sourceButton('SYNTHETIC-unsaved.pdf')||button(tr('Periksa','Review'),dialog());firstButton.click();await wait(()=>dialog()?.querySelector('[data-batch-review]'),'first of two staged sources');
@@ -195,12 +237,14 @@ const handoff=()=>click(tr('Lanjutkan draf unggahan lama','Continue older upload
  await mobileOriginal();await wait(()=>dialog().querySelector('[data-review-original] a[download]')?.download==='SYNTHETIC-unsaved.pdf','original rebinds to first B/L');
  await mobileForm();await click(tr('Berikutnya','Next'),dialog());check(vessel().value==='Synthetic vessel','discard leaves second untouched');
  await click(tr('Tutup','Close'),dialog());await click(tr('Tutup','Close'),dialog());
- await wait(()=>dialog()?.querySelector('[data-manual-shipment]'),'park closes legacy workspace');
+ await wait(()=>!dialog(),'park closes legacy workspace to list');
+ check(!!document.querySelector('[data-journey-list]')&&!document.querySelector('[data-manual-shipment]'),'legacy close does not automatically reopen unified editor');
  check(count('/bl-imports/batch/commit')===1,'parking unsaved work does not save');
- await pause(80);const parked=JSON.parse(sessionStorage.getItem(key));check(parked.version===2&&parked.drafts.length===1&&parked.drafts[0].rows.length===2,'unfinished work is parked separately in v2 storage');
- flushSync(()=>container.render(null));mount();await openNew();await wait(()=>dialog().querySelector('[data-batch-drafts]'),'remount finds unfinished job');
- check(!dialog().querySelector('[data-document-batch]'),'new form does not automatically resume parked queue');
- await handoff();await wait(()=>dialog().querySelector('[data-document-batch]')?.textContent.includes('SYNTHETIC-unsaved.pdf'),'explicit Resume');
+ await pause(80);const parkedSeed=legacyValue(),parked=JSON.parse(parkedSeed);check(parked.version===2&&parked.drafts.length===1&&parked.drafts[0].rows.length===2,'unfinished work is parked separately in v2 storage');
+ flushSync(()=>container.render(null));watchLegacy();mount();await openNew();await pause(150);
+ check(!dialog().querySelector('[data-document-batch]')&&!dialog().querySelector('[data-batch-drafts]'),'new form does not hydrate or automatically resume parked queue');
+ check(dialog().querySelector('[name=vesselName]').value==='Keep this unified draft','manual values survive legacy close and remount');untouchedLegacy(parkedSeed,'remounted unified editor');
+ await handoff(parkedSeed);await wait(()=>dialog()?.querySelector('[data-document-batch]')?.textContent.includes('SYNTHETIC-unsaved.pdf'),'explicit Resume');
  geometry('resumed draft');check(button(tr('Lanjutkan ke pengelompokan','Continue to grouping'),dialog()).disabled,'resumed sources require review');check(count('/bl-imports/batch/commit')===1,'resume never repeats commit');finish('resume');
 }catch(error){document.documentElement.dataset.scmuCheck=btoa(JSON.stringify({ok:false,synthetic:true,language,width:innerWidth,checks,layouts,error:error.stack,calls:state.calls}));}})();`;
 

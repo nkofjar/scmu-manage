@@ -38,6 +38,16 @@ test('explicit ranges create independent readable manual sessions without modify
  assert.equal(f.source.extracted.split.children.length,2);
 });
 
+test('split propagates server-owned manual editor provenance only from a marked parent',async t=>{
+ for(const marked of [false,true]){
+  const f=await fixture(t);
+  if(marked)f.source.extracted.manualEditor=true;
+  const result=await f.service.split(f.db,f.user,'source',{ranges:[{start:1,end:2},{start:3,end:4}],manualEditor:true});
+  for(const document of result.documents)assert.equal(f.rows.get(document.id).extracted.manualEditor,marked?true:undefined);
+  assert.equal(f.source.extracted.manualEditor,marked?true:undefined);
+ }
+});
+
 test('rejects invalid groups, inaccessible and changed sources without creating files or rows',async t=>{
  const f=await fixture(t);
  for(const ranges of [undefined,[],[{start:1,end:4}],[{start:'1',end:2},{start:3,end:4}],[{start:0,end:2},{start:3,end:4}],[{start:2,end:1},{start:3,end:4}],[{start:1,end:2},{start:2,end:4}],[{start:1,end:2},{start:3,end:5}]])await assert.rejects(f.service.split(f.db,f.user,'source',{ranges}),e=>e.status===400);

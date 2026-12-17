@@ -7,6 +7,18 @@ router.use(authenticate,authorize(...STAFF));
 router.get('/',route(async(req,res)=>res.json(await transaction(tx=>service.list(tx,req.query)))));
 router.post('/',route(async(req,res)=>res.status(201).json(await transaction(tx=>service.save(tx,req.user,null,req.body)))));
 const manualEntry=require('../services/journeyManualEntry');
+router.post('/manual-entry/staging/discard',route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ return res.json(await require('../services/manualEntryStagingCleanup').discard(prisma,req.user,req.body));
+}));
+router.post('/manual-entry/pdf-source',require('../middleware/rateLimiter').batchUploadLimiter,route(async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ fail(req.is('multipart/form-data'),'Unggah PDF sebagai multipart/form-data.',415);
+ await new Promise((resolve,reject)=>files.uploadAny(req,res,e=>e?reject(e):resolve()));
+ const data=await require('../services/documentFilePurge').prepareStagedUpload(req.file,db=>
+  require('../services/documentBatch').prepareManualEntryPdf(db,req.user,req.file));
+ return res.status(201).json(data);
+}));
 router.post('/manual-entry/packing-source',require('../middleware/rateLimiter').uploadLimiter,route(async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  fail(req.is('multipart/form-data'),'Unggah file Excel sebagai multipart/form-data.',415);

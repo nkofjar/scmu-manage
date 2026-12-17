@@ -25,15 +25,40 @@ const isUuid = value => typeof value === 'string' && UUID.test(value);
 const json = value => JSON.parse(JSON.stringify(value));
 
 class Rejection extends Error {
-  constructor(error) {
+  constructor(error, prewrite = false) {
     super(error.message, {cause:error});
     this.status = error.status;
     this.existingJourneyId = error.existingJourneyId;
+    const source = error.manualEntryUnavailable;
+    if (prewrite && source && ['BL','PACKING'].includes(source.kind) && isUuid(source.sessionId)) {
+      this.invalidSources = [{kind:source.kind,sessionId:source.sessionId}];
+    }
   }
 }
-function rejectable(error) {
+function rejectable(error, prewrite = false) {
   const sourceFailure = (error.manualEntryStageError === true || error.editorSourceRetry === true) && [404,409,410,415,422].includes(error.status);
-  return sourceFailure || [409,422].includes(error.status) ? new Rejection(error) : error;
+  return sourceFailure || [409,422].includes(error.status) ? new Rejection(error,prewrite) : error;
+}
+
+// Only the source-validation phase may authorize dropping a staged attachment.
+// Keep foreign sessions and integrity errors attached for explicit operator review.
+async function excelSource(tx,user,id) {
+  const session = await tx.bLImportSession.findUnique({where:{id}});
+  const unavailable = (message,status) => Object.assign(new Error(message), {
+    status,editorSourceRetry:true,manualEntryUnavailable:{kind:'PACKING',sessionId:id},
+  });
+  if (!session) throw unavailable('Pratinjau sumber PL tidak ditemukan. Unggah kembali file.',404);
+  const owned = session.createdById === user.id && session.extracted?.kind === 'MANUAL_ENTRY_PACKING';
+  if (owned && !(session.expiresAt > new Date())) throw unavailable('Pratinjau sumber PL kedaluwarsa. Unggah kembali file.',410);
+  try { return await packing.manualEntryExcel(tx,user,id); }
+  catch (error) {
+    // This exact shared-reader error means ENOENT, not changed bytes/hash.
+    if (owned && error.editorSourceRetry === true && error.status === 409 &&
+        error.message === 'File sumber tidak tersedia. Pilih atau unggah ulang sumber.') {
+      throw unavailable(error.message,error.status);
+    }
+    throw error;
+  }
 }
 function checkKeys(value, allowed, label) {
   fail(object(value), `${label} harus berupa objek.`);
@@ -216,13 +241,17 @@ async function write(tx,user,input,pdfProofs) {
   const previous = await stored(tx,user.id,input.operationId);
   if (previous) return sameRequest(previous,input);
   let journey, children;
+  const sources = [];
   try {
-    const sources = [];
     for (const entry of input.bills) {
       const pdf = entry.blSessionId ? await pdfSource.sameSource(tx,user,pdfProofs.get(entry.blSessionId)) : null;
-      const excel = entry.packingSessionId ? await packing.manualEntryExcel(tx,user,entry.packingSessionId) : null;
+      const excel = entry.packingSessionId ? await excelSource(tx,user,entry.packingSessionId) : null;
       sources.push({pdf,excel});
     }
+  } catch (error) {
+    throw rejectable(error,true);
+  }
+  try {
     journey = await journeys.save(tx,user,null,input.journey,{origin:input.origin});
     children = [];
     for (const [i,{bill,draft,normalized,blPackingDraft}] of input.bills.entries()) {
@@ -267,7 +296,7 @@ async function save(db,user,body) {
     } catch (error) {
       const winner = await stored(db,user.id,input.operationId);
       if (winner) return sameRequest(winner,input);
-      throw rejectable(error);
+      throw rejectable(error,true);
     }
   }
   let attempted;
@@ -299,8 +328,9 @@ async function save(db,user,body) {
 }
 function rejection(error) {
   if (!(error instanceof Rejection)) return null;
-  const {status,message,existingJourneyId} = error;
-  return {status,body:{manualEntryRejected:true,message,...(existingJourneyId ? {existingJourneyId} : {})}};
+  const {status,message,existingJourneyId,invalidSources} = error;
+  return {status,body:{manualEntryRejected:true,message,...(existingJourneyId ? {existingJourneyId} : {}),
+    ...(invalidSources ? {invalidSources} : {})}};
 }
 
 module.exports = {read,save,rejection,qualifyPdf};

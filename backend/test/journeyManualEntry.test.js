@@ -194,6 +194,7 @@ async function fixture(t) {
     post:(body,options)=>api('POST',entry,body,options),get:(id,options)=>api('GET',entry+'/'+id,undefined,options),
     excel:(bytes,name='source.xlsx',options)=>upload(entry+'/packing-source',bytes,name,XLSX,options),
     pdf:(bytes,name='source.pdf',options)=>upload('/bl-imports/batch/file',bytes,name,'application/pdf',options),
+    manualPdf:(bytes,name='source.pdf',options)=>upload(entry+'/pdf-source',bytes,name,'application/pdf',options),
     original:(id,options)=>api('GET','/bl-imports/'+id+'/file',undefined,options),
     split:(id,ranges)=>api('POST','/bl-imports/batch/'+id+'/split',{ranges}),
   };
@@ -377,9 +378,24 @@ test('shared origin overrides child values only when present, including explicit
   assert.equal((await f.post(sample([],{origin:23}))).status,422);
 });
 
+test('manual editor PDF upload carries server provenance through real multipart staging and save',async t=>{
+  const f=await fixture(t),bytes=await pdfBytes('MANUAL-UPLOAD');
+  const uploaded=await f.manualPdf(bytes,'Manual.pdf');
+  assert.equal(uploaded.status,201,JSON.stringify(uploaded.body));
+  assert.equal(uploaded.cache,'private, no-store');
+  const staged=f.state.sessions.find(row=>row.id===uploaded.body.id);
+  assert.equal(staged.extracted.manualEditor,true);assert.equal(staged.extracted.batch,true);
+  assert.equal(staged.extracted.manualEntryPdfProof.hash,digestBytes(bytes));
+  const result=await f.post(sample([{...bill('MANUAL-UPLOAD'),blSourceSessionId:uploaded.body.id}],journey));
+  assert.equal(result.status,201,JSON.stringify(result.body));shape(result.body);
+  assert.equal(f.state.bills[0].registerData.blSourceData.sessionId,uploaded.body.id);
+  assert.deepEqual(await fs.readFile(files.filePath(f.state.files[0].filename)),bytes);
+});
+
 test('multipart PDF and Excel originals link to the exact new B/L while preserving edits separately',async t=>{
   const f=await fixture(t),pdf=await pdfBytes('ORIGINAL-123'),xlsx=await workbookBytes();
   const bl=await f.pdf(pdf,'Bukti.pdf');assert.equal(bl.status,201,JSON.stringify(bl.body));assert.equal(bl.cache,'private, no-store');
+  assert.equal(f.state.sessions.find(row=>row.id===bl.body.id).extracted.manualEditor,undefined,'historical batch source remains saveable without discard provenance');
   const original=await f.original(bl.body.id);assert.equal(original.status,200);assert.equal(original.cache,'private, no-store');assert.deepEqual(original.body,pdf);
   assert.equal((await f.original(bl.body.id,{actor:'other'})).status,404);
   const pl=await f.excel(xlsx,'Source.xlsx');assert.equal(pl.status,201,JSON.stringify(pl.body));assert.equal(pl.cache,'private, no-store');

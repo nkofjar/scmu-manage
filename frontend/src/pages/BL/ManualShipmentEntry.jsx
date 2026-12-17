@@ -10,9 +10,10 @@ import {
   hasPackingDraft, hasPackingToSave, hasUnresolvedSource, manualBillFields, manualEntryEndpoint,
   manualGroupFields, manualItemFields, manualJourneyFields, manualShipmentPayload, operationalBillContainers, packingFromBill,
   manualShipmentUrl, manualShipmentTooLarge, maxManualBills, maxManualShipmentBytes,
-  isShipmentUuid, splitPdfSourceEndpoint, splitPending, stagedBillSource, verifiedManualReceipt,
+  isShipmentUuid, manualSourceUnavailable, recoverUnavailableSources, splitPdfSourceEndpoint, splitPending, stagedBillSource, verifiedManualReceipt,
 } from './manualShipmentModel.mjs';
 import { useManualShipmentText } from './manualShipmentText.mjs';
+import { createShipmentDraftStore } from './shipmentSourceLedger.mjs';
 
 // Own uncommitted forms and the exact sent command for the authenticated tab,
 // not for a route instance. Keep private draft contents in memory, not storage.
@@ -40,14 +41,8 @@ const markReceipt = (actor, request) => {
 export function useShipmentDraftStore(actor, createDraft) {
   if (!workspaces.has(actor)) {
     const marker = getReceiptMarker(actor);
-    let state = {draft:createDraft(), selected:null, status:marker ? {phase:'recover'} : initialStatus, command:marker};
-    const listeners = new Set();
-    const get = () => state;
-    const set = update => { const next = update(state); if (next !== state) { state = next; listeners.forEach(call => call()); } };
-    const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
-    workspaces.set(actor, {get, set, subscribe, remember:request => markReceipt(actor,request), clear:() => {
-      markReceipt(actor,null);set(() => ({draft:createDraft(), selected:null, status:initialStatus, command:null}));
-    }});
+    workspaces.set(actor, createShipmentDraftStore({createDraft,status:marker ? {phase:'recover'} : initialStatus,
+      command:marker,remember:request=>markReceipt(actor,request)}));
   }
   const store = workspaces.get(actor);
   return [useSyncExternalStore(store.subscribe, store.get, store.get), store];
@@ -91,7 +86,13 @@ export function useManualShipmentSave({ store, status, enabled, canSubmit, onSav
       if (rejection?.manualEntryRejected === true) {
         if (store.get().command === request) store.remember(null);
         const fallback = error.response.status === 413 ? manualShipmentTooLarge : 'Data belum dapat disimpan. Periksa kembali isian.';
-        transition(request, {phase:'edit', message:typeof rejection.message === 'string' && rejection.message ? rejection.message : fallback, existingUrl:manualShipmentUrl(rejection.existingJourneyId)}, null);
+        store.set(current => {
+          if (current.command !== request) return current;
+          const draft = recoverUnavailableSources(current.draft,request,rejection);
+          return {...current,draft,command:null,status:{phase:'edit',
+            message:draft !== current.draft ? manualSourceUnavailable : typeof rejection.message === 'string' && rejection.message ? rejection.message : fallback,
+            existingUrl:manualShipmentUrl(rejection.existingJourneyId)}};
+        });
       } else transition(request, {phase:'recover'});
       return;
     }
@@ -342,7 +343,7 @@ function markSplit(store, key, id, selection, locked = true) {
   });
 }
 
-function replaceSplit(store, key, id, selection, documents) {
+export function replaceSplit(store, key, id, selection, documents) {
   const tasks = [];
   store.set(current => {
     const {draft} = current, at = draft.bills.findIndex(bill => bill.key === key), row = draft.bills[at];
@@ -357,6 +358,9 @@ function replaceSplit(store, key, id, selection, documents) {
       tasks.push(bill);
       return bill;
     });
+    // Record the entire family before replacing its parent row. Later removal,
+    // detachment or route remount cannot erase cleanup ownership.
+    store.trackSources([row.blSource,...children.map(child=>child.blSource)]);
     return {...current, selected:children[0].key, selection:{}, draft:{...draft, bills:[...draft.bills.slice(0,at), ...children, ...draft.bills.slice(at+1)]}};
   });
   // Sequential: the backend PDF reader handles one local read at a time. No

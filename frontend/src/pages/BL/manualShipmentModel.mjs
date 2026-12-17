@@ -96,6 +96,28 @@ export const operationalBillContainers = row => row.blContainers ?? (canAttachBi
 export function detachBillSource(row) {
   return {...row,blContainers:operationalBillContainers(row),blSource:null,blError:null};
 }
+export const manualSourceUnavailable = 'File perlu diunggah ulang. Isian Anda tetap ada.';
+// A status code alone says nothing about whether a save committed. Only accept
+// explicit pre-write source invalidation scoped to the exact command and draft.
+export function recoverUnavailableSources(draft, request, rejection) {
+  const invalid = rejection?.invalidSources;
+  if (rejection?.manualEntryRejected !== true || !Array.isArray(invalid) || !invalid.length ||
+      invalid.length > maxManualBills * 2 || !Array.isArray(request?.bills) || draft.bills.length !== request.bills.length) return draft;
+  const changes = new Map(), seen = new Set();
+  for (const source of invalid) {
+    if (!record(source) || Object.keys(source).length !== 2 || !['BL','PACKING'].includes(source.kind) || !isShipmentUuid(source.sessionId)) return draft;
+    const key = `${source.kind}:${source.sessionId}`;
+    if (seen.has(key)) return draft;
+    seen.add(key);
+    const field = source.kind === 'BL' ? 'blSourceSessionId' : 'packingSourceSessionId';
+    const index = request.bills.findIndex(row => row[field] === source.sessionId);
+    const row = draft.bills[index];
+    if (!row || (source.kind === 'BL' ? row.blSource?.id : row.packingSource?.sessionId) !== source.sessionId) return draft;
+    changes.set(index,[...(changes.get(index) || []),source.kind]);
+  }
+  return {...draft,bills:draft.bills.map((original,index) => (changes.get(index) || []).reduce((row,kind) =>
+    kind === 'BL' ? {...detachBillSource(row),blError:manualSourceUnavailable} : {...row,packingSource:null,packingError:manualSourceUnavailable},original))};
+}
 export const packingFromBill = row => row.billPacking && (!row.blSource ||
   canAttachBillSource(row) && row.blSource.id === row.billPacking.sourceId) ? row.billPacking.draft : null;
 export const activePacking = row => row.excelPacking ? row.excelPacking : packingFromBill(row) ?? row.packing;
@@ -137,8 +159,9 @@ export function applyBillSource(row, source) {
   const fields = fillBlank(row.fields, source.fields, Object.keys(manualBillFields));
   // Route, voyage, aggregates and gross weights are never Packing List items.
   const cargo = source.packing.groups.some(group => group.items.some(item => hasText(item, manualItemFields)));
-  return {...row, fields, blSource:source, blContainers:row.blContainers?.length ? row.blContainers : null, billPacking:cargo ? {
-    sourceId:source.id, draft:fillPacking(row.packing,source.packing),
+  const current = packingFromBill(row) ?? row.packing;
+  return {...row, fields, blSource:source, blContainers:row.blContainers?.length ? row.blContainers : null, billPacking:cargo || hasPackingDraft({packing:current}) ? {
+    sourceId:source.id, draft:fillPacking(current,source.packing),
   } : null};
 }
 

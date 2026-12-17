@@ -12,6 +12,14 @@ async function savedState(tx,saved){
 }
 async function present(tx,user,id){const session=await imports.get(tx,user,id);fail(session.extracted?.batch===true,'Bukan sesi unggah massal.',404);const {text:rawText,manualEntryPdfProof,manualEntryClaimed,...extracted}=session.extracted;const references=extracted.referenceBillNumbers||[];return {id:session.id,originalName:session.originalName,mimeType:session.mimeType,expiresAt:session.expiresAt,...extracted,pageCount:Number.isInteger(extracted.pageCount)?extracted.pageCount:(extracted.pages?.length||null),...(manualEntryPdfProof?.hash===session.hash&&manualEntryPdfProof?.referenceCount>1?{requiresBillSplit:true}:{}),...(extracted.saved?{saved:await savedState(tx,extracted.saved)}:{}),targets:await targets(tx,references)};}
 async function prepare(tx,user,file,onStageAttempt=()=>{}){
+ return prepareFile(tx,user,file,onStageAttempt,false);
+}
+async function prepareManualEntryPdf(tx,user,file,onStageAttempt=()=>{}){
+ fail(user?.id&&STAFF.includes(user.role),'Hanya staf internal yang dapat mengunggah sumber entri pengiriman.',403);
+ fail(file?.mimetype==='application/pdf','Gunakan PDF sebagai sumber B/L.',415);
+ return prepareFile(tx,user,file,onStageAttempt,true);
+}
+async function prepareFile(tx,user,file,onStageAttempt,manualEditor){
  await files.validateAttachment(file);text(file.originalname,'Nama file',255);
  const pdf=file.mimetype==='application/pdf';
  const hashFile=async()=>createHash('sha256').update(await fs.readFile(file.path)).digest('hex');
@@ -31,7 +39,7 @@ async function prepare(tx,user,file,onStageAttempt=()=>{}){
  fail(!pdf||before===hash,'File sumber berubah saat dibaca. Unggah kembali dokumen.',409);
  if(referenceCount!==undefined)extracted.manualEntryPdfProof={hash,referenceCount};
  onStageAttempt();
- const session=await tx.bLImportSession.create({data:{filename:file.filename,originalName:file.originalname,mimeType:file.mimetype,size:file.size,hash,createdById:user.id,expiresAt:new Date(Date.now()+86400000),extracted:{...extracted,batch:true}}});return present(tx,user,session.id);
+ const session=await tx.bLImportSession.create({data:{filename:file.filename,originalName:file.originalname,mimeType:file.mimetype,size:file.size,hash,createdById:user.id,expiresAt:new Date(Date.now()+86400000),extracted:{...extracted,batch:true,...(manualEditor?{manualEditor:true}:{})}}});return present(tx,user,session.id);
 }
 async function commit(tx,user,body){
  fail(STAFF.includes(user?.role),'Hanya staf internal yang dapat menyimpan dokumen.',403);
@@ -87,4 +95,4 @@ async function commit(tx,user,body){
  }
  await tx.bLImportSession.update({where:{id:session.id},data:{extracted:{...original,saved:{...result,savedAt:new Date().toISOString()}}}});if(journeyId)await tx.shippingJourney.update({where:{id:journeyId},data:{version:{increment:1}}});return result;
 }
-module.exports={TYPES,KEYS,prepare,present,commit,targets};
+module.exports={TYPES,KEYS,prepare,prepareManualEntryPdf,present,commit,targets};
