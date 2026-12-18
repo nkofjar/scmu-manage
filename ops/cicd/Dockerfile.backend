@@ -1,0 +1,11 @@
+FROM node:22-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app/backend
+COPY backend/package.json backend/package-lock.json ./
+RUN npm ci
+COPY backend/ ./
+COPY shared/ /app/shared/
+RUN ./node_modules/.bin/prisma generate && mkdir -p uploads/job-documents && chown -R node:node /app
+USER node
+EXPOSE 5000
+CMD ["node", "server.js"]
