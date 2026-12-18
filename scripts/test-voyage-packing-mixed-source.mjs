@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,mkdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 const require=createRequire(new URL('../frontend/package.json',import.meta.url));
 const React=require('react'),{create,act}=require('react-test-renderer'),{MemoryRouter}=require('react-router-dom'),{createServer}=require('vite');
@@ -9,7 +10,8 @@ const ReactDOM=require('react-dom'),portal=ReactDOM.createPortal;ReactDOM.create
 globalThis.document={body:{style:{}},documentElement:{},getElementById:()=>null,addEventListener(){},removeEventListener(){}};
 globalThis.localStorage={getItem:()=>null,setItem(){}};
 globalThis.window={localStorage,location:{href:'http://127.0.0.1'},addEventListener(){},removeEventListener(){}};
-const scratch='C:/Users/Niko Muhamad Fajar/AppData/Local/hermes/cache/scratch';
+const scratch=process.env.SCMU_TEST_SCRATCH || tmpdir();
+await mkdir(scratch,{recursive:true});
 const cacheDir=await mkdtemp(path.join(scratch,'voyage-mixed-source-'));
 const sourceURL=new URL('../frontend/src/pages/BL/VoyagePacking.jsx',import.meta.url),before=await readFile(sourceURL);
 const api=globalThis.__mixedSourceAPI={};

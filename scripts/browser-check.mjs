@@ -5,7 +5,9 @@ import path from 'node:path';
 
 // Use real time: virtual time can pause indefinitely while the application has
 // an open Socket.IO request. This browser owns a separate, disposable profile.
-export async function checkPage({ chrome, output, width, height, url, screenshot, check = true, setupScript }) {
+export async function checkPage({ chrome, output, width, height, url, screenshot, check = true, setupScript, commandTimeoutMs = 60000 }) {
+  // Renderer responses can exceed ten seconds; retain a bounded command deadline.
+  if (!Number.isInteger(commandTimeoutMs) || commandTimeoutMs < 1 || commandTimeoutMs > 60000) throw new RangeError('commandTimeoutMs must be an integer between 1 and 60000');
   const temporaryRoot = path.resolve(tmpdir());
   const profile = await mkdtemp(path.join(temporaryRoot, 'scmu-browser-check-'));
   const child = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--hide-scrollbars', '--force-device-scale-factor=1', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -25,7 +27,7 @@ export async function checkPage({ chrome, output, width, height, url, screenshot
     socket = new WebSocket(address); await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
     let sequence = 0; const pending = new Map();
     socket.addEventListener('message', event => { const message = JSON.parse(event.data); const operation = pending.get(message.id); if (operation) { pending.delete(message.id); message.error ? operation.reject(Error(message.error.message)) : operation.resolve(message.result); } });
-    send = (method, params = {}, sessionId) => new Promise((resolve, reject) => { const id = ++sequence; const timer = setTimeout(() => { pending.delete(id); reject(Error(`Browser command timed out: ${method}`)); }, 10000); pending.set(id, { resolve: result => { clearTimeout(timer); resolve(result); }, reject: error => { clearTimeout(timer); reject(error); } }); socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) })); });
+    send = (method, params = {}, sessionId) => new Promise((resolve, reject) => { const id = ++sequence; const timer = setTimeout(() => { pending.delete(id); reject(Error(`Browser command timed out: ${method}`)); }, commandTimeoutMs); pending.set(id, { resolve: result => { clearTimeout(timer); resolve(result); }, reject: error => { clearTimeout(timer); reject(error); } }); socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) })); });
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' }); const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const command = (method, params) => send(method, params, sessionId);
     await command('Page.enable');

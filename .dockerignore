@@ -26,6 +26,11 @@ frontend/*
 shared/*
 !shared/*.mjs
 !shared/*.json
+!ops/
+ops/*
+!ops/cicd/
+ops/cicd/*
+!ops/cicd/nginx.conf
 
 # Defense in depth for sensitive/local files even inside allowed source trees.
 **/.env

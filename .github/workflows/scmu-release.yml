@@ -1,0 +1,113 @@
+name: SCMU verified release
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scmu-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  checks:
+    name: Application and deployment safety tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Configure isolated scratch
+        run: |
+          mkdir -p "$RUNNER_TEMP/scmu-tests" "$RUNNER_TEMP/b" "$HOME/AppData/Local/hermes/cache/scratch"
+          echo "LOCALAPPDATA=$RUNNER_TEMP/b" >> "$GITHUB_ENV"
+          echo "SCMU_TEST_SCRATCH=$RUNNER_TEMP/scmu-tests" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP/scmu-tests" >> "$GITHUB_ENV"
+      - run: npm ci --prefix backend
+      - run: npm ci --prefix frontend
+      - name: Test production deployment guards
+        run: |
+          python3 -m unittest discover -s ops/cicd -p 'test_*.py'
+          node --test scripts/test-browser-check-timeout.mjs
+      - name: Isolated backend suites (no production DB access)
+        run: npm --prefix backend run test:isolated
+      - name: Portable frontend pretest
+        # Only the powershell.exe launcher contract runs in the Windows job.
+        working-directory: frontend
+        run: |
+          node <<'NODE'
+          const pkg = require('./package.json');
+          const launcher = ' ../scripts/test-runtime-only-launcher.mjs';
+          if (pkg.scripts.pretest.split(launcher).length !== 2) throw new Error('Pretest launcher contract changed');
+          const command = pkg.scripts.pretest.replace(' ../scripts/test-runtime-only-launcher.mjs', '');
+          require('node:child_process').execSync(command, { stdio: 'inherit', shell: true });
+          NODE
+      - name: Frontend main suite
+        run: npm --prefix frontend run test --ignore-scripts
+      - name: Frontend posttest lifecycle
+        run: npm --prefix frontend run posttest --ignore-scripts
+      - name: Frontend scope and saved editor regression
+        run: |
+          npm --prefix frontend run test:scope
+          npm --prefix frontend run test:template-editor
+      - name: Production frontend build
+        run: npm --prefix frontend run build
+      - name: Saved editor browser regression
+        env:
+          SCMU_TEST_BROWSER: /usr/bin/google-chrome
+          LOCALAPPDATA: ${{ runner.temp }}/b
+        run: npm --prefix frontend run test:template-editor:browser
+  windows-launcher:
+    name: Windows launcher contract
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: node --test scripts/test-runtime-only-launcher.mjs
+  package:
+    name: Build immutable production images
+    needs: [checks, windows-launcher]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and package pinned commit
+        run: python3 ops/cicd/package.py --output "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scmu-release-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/release/release.json
+            ${{ runner.temp }}/release/source.tar.gz
+            ${{ runner.temp }}/release/images.tar.gz
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+  approve-production:
+    name: Approve production deployment
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: production
+      url: https://app.scmulogistics.co.id
+    steps:
+      - name: Release approved for outbound-only server pickup
+        run: echo 'The server verifies this run, its production approval, artifact digest and current main SHA before deployment. Actual deployment status is reported separately under Environments / production.'
