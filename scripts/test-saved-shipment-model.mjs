@@ -93,7 +93,7 @@ test('BILL saved cargo and unmatched detached cargo survive reopening',()=>{
   value.registerData.detachedBlPackingDraft={sender:'Detached',groups:[{recipient:'Other',containerNumber:'UNBOUND',seal:null,containerType:null,items:[{description:'Retained',quantity:2,unit:'BOX'}]}]};
   const base=one(value),draft=hydrateTemplate(base);assert.equal(draft.bills[0].operations.groups[1].items[0].description,'Retained');
   draft.bills[0]=changeTemplateOperations(draft.bills[0],draft.bills[0].operations);
-  assert.equal(templateCommand(base,draft).bills[0].bill.containers.length,1);
+  assert.equal(templateCommand(base,draft).bills[0].bill,undefined,'unchanged operations omit the register patch; unbound cargo never becomes a container');
 });
 for(const invalid of [null,{},[],{revision:'bad',source:{mode:'MANUAL'},sender:null,groups:[]}])test(`invalid owned metadata blocks packing but not header ${JSON.stringify(invalid)}`,()=>{
   const value=bill('A');value.registerData.packingEditor=invalid;

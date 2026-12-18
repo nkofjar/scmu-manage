@@ -11,7 +11,7 @@ const calls=[];let current,failRefresh=false,failWrite=false;
 globalThis.__savedTemplateApi={get:async(url)=>{calls.push({method:'GET',url});if(failRefresh)throw Error('Read unavailable');return {data:structuredClone(current)};},put:async(url,body)=>{calls.push({method:'PUT',url,body});if(failWrite)throw Error('Unknown save outcome');current={...current,journey:{...current.journey,...body.journey,version:current.journey.version+1},bills:current.bills.map(row=>({...row,...body.bills.find(entry=>entry.id===row.id)?.bill,version:row.version+1}))};return {data:structuredClone(current)};},post:async(url)=>{calls.push({method:'POST',url});throw Error('Unexpected source write');}};
 const server=await createServer({configFile:false,envFile:false,cacheDir:join(process.env.TMPDIR,'saved-template-vite'),esbuild:{jsx:'automatic'},root:fileURLToPath(new URL('../frontend',import.meta.url)),server:{middlewareMode:true,hmr:false,ws:false},appType:'custom',plugins:[{name:'saved-template-api',enforce:'pre',resolveId(source){if(/(?:^|\/)api\/client(?:\.js)?$/.test(source))return '\0saved-template-api';},load(id){if(id==='\0saved-template-api')return 'export default globalThis.__savedTemplateApi;';}}]});
 let mounted;
-const fixture=(billId=null)=>({journey:{id:'j-one',version:3,vesselName:'KM ONE',voyageNumber:'11',period:'2026-10',origin:'Surabaya',destination:'Merauke',departureDate:null,arrivalDate:null},deadlines:{etaDate:null,storageUntil:'2026-11-01',demurrageFrom:null,emptyReturnDue:null},legacyDeadlines:[],scope:{billId},bills:(billId?[billId]:['A','B']).map(id=>({id,jobId:'job-'+id,journeyId:'j-one',version:4,billNumber:id,shipperName:'Sender '+id,consigneeName:'Recipient '+id,containers:[],registerData:{},files:[]}))});
+const fixture=(billId=null)=>({journey:{id:'j-one',version:3,vesselName:'KM ONE',voyageNumber:'11',period:'2026-10',origin:'Surabaya',destination:'Merauke',departureDate:null,arrivalDate:null},deadlines:{etaDate:null,storageUntil:'2026-11-01',demurrageFrom:null,emptyReturnDue:null},legacyDeadlines:[],scope:{billId},bills:(billId?[billId]:['A','B']).map(id=>({id,jobId:'job-'+id,journeyId:'j-one',version:4,vesselName:'KM ONE',voyageNumber:'11',portOfDischarge:'Merauke',billNumber:id,shipperName:'Sender '+id,consigneeName:'Recipient '+id,containers:[],registerData:{},files:[]}))});
 const text=n=>typeof n==='string'?n:(n?.children||[]).map(text).join('');
 try{
  const {LanguageProvider}=await server.ssrLoadModule('/src/i18n/LanguageContext.jsx');
@@ -63,5 +63,18 @@ try{
  await edit('shipperName','Administrative correction');await submit();
  assert.equal(calls.find(c=>c.method==='PUT').body.bills[0].packing,undefined,'unrelated correction never replaces invalid packing');
  await unmount();
- console.log('PASS saved template mounted ID/EN: shared layout, full schedule, A/B retention, isolated single B/L save, one atomic request, uncertain/readback failure GET-only, retained upload scope, invalid source blocking');
+ for(const language of ['id','en']){
+  await mount(language);const reason=()=>mounted.root.findByProps({name:'revisionNote'});
+  assert.equal(reason().props.maxLength,2000);assert.equal(reason().props.value,'');
+  await act(async()=>reason().props.onChange({target:{value:'Correct sender A'}}));
+  await act(async()=>mounted.root.findAllByType('button').find(node=>node.props['data-template-bill']==='B').props.onClick());
+  assert.equal(reason().props.value,'');
+  await act(async()=>mounted.root.findAllByType('button').find(node=>node.props['data-template-bill']==='A').props.onClick());
+  assert.equal(reason().props.value,'Correct sender A');await edit('shipperName','Corrected A');
+  const previous=globalThis.__savedTemplateApi.put;
+  globalThis.__savedTemplateApi.put=async(url,body)=>{const result=await previous(url,body);for(const entry of body.bills){if(!entry.bill?.revisionNote)continue;const fresh=current.bills.find(row=>row.id===entry.id);delete fresh.revisionNote;fresh.history=[{version:fresh.version,note:entry.bill.revisionNote}];}return {data:structuredClone(current)};};
+  await submit();globalThis.__savedTemplateApi.put=previous;
+  assert.equal(calls.find(c=>c.method==='PUT').body.bills[0].bill.revisionNote,'Correct sender A');assert.equal(closed,1);assert.equal(saved,1);await unmount();
+ }
+ console.log('PASS saved template mounted ID/EN: shared layout, full schedule, A/B retention, isolated single B/L save, one atomic request, uncertain/readback failure GET-only, retained upload scope, invalid source blocking, per-B/L revision reason retention and audited receipt');
 }finally{if(mounted)await act(async()=>mounted.unmount());await server.close();ReactDOM.createPortal=portal;delete globalThis.__savedTemplateApi;delete globalThis.window;delete globalThis.document;delete globalThis.localStorage;}

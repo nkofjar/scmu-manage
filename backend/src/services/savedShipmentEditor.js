@@ -1,12 +1,13 @@
 const {Prisma}=require('@prisma/client');
 const {isDeepStrictEqual}=require('node:util');
-const {fail,STAFF,audit}=require('./jpt');
+const {fail,text,STAFF,audit}=require('./jpt');
 const journeys=require('./journeys');
 const register=require('./blRegister');
 const packing=require('./packingEditor');
 const manualEntry=require('./journeyManualEntry');
 const {isTrashed}=require('./registerLifecycle');
 const {calendarDate}=require('./registerFields');
+
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const own=(o,k)=>Object.hasOwn(o,k);
 const JOURNEY=['vesselName','voyageNumber','period','origin','destination','departureDate','arrivalDate','notes','vesselId','voyageId'];
@@ -22,7 +23,7 @@ function input(body){
  fail(Array.isArray(body.bills)&&body.bills.length<=1000,'Daftar B/L tidak valid.');
  const ids=new Set();for(const entry of body.bills){
   keys(entry,['id','version','bill','packing','blPackingDraft'],'B/L');fail(scopedId(entry.id)&&!ids.has(entry.id),'ID B/L harus unik.');ids.add(entry.id);version(entry.version);
-  if(own(entry,'bill')){keys(entry.bill,['billNumber','shipperName','consigneeName','containers'],'Isian B/L');if(own(entry.bill,'containers')){fail(Array.isArray(entry.bill.containers),'Kontainer harus berupa daftar.');for(const c of entry.bill.containers)keys(c,CONTAINER,'Kontainer');}}
+  if(own(entry,'bill')){keys(entry.bill,['billNumber','shipperName','consigneeName','containers','revisionNote'],'Isian B/L');if(own(entry.bill,'containers')){fail(Array.isArray(entry.bill.containers),'Kontainer harus berupa daftar.');for(const c of entry.bill.containers)keys(c,CONTAINER,'Kontainer');}}
   if(own(entry,'blPackingDraft'))manualEntry.inputDraft(entry.blPackingDraft,'Rincian barang B/L');
   if(own(entry,'packing')){
    keys(entry.packing,['draft','source','baseRevision','workingSet','replaceInvalid'],'Packing List');fail(entry.packing.replaceInvalid===undefined||typeof entry.packing.replaceInvalid==='boolean','Perintah penggantian PL tidak valid.');fail(own(entry.packing,'baseRevision')&&(entry.packing.baseRevision===null||typeof entry.packing.baseRevision==='string'),'Revisi dasar PL wajib diisi.');
@@ -73,9 +74,10 @@ async function patchEvidence(tx,user,id,entry,original){
  if(entry.packing){const mode=entry.packing.source.mode;data.templatePackingWorkingSet=mode==='EXCEL'||workingSet(original)==='INDEPENDENT'?'INDEPENDENT':entry.packing.workingSet??original.registerData?.templatePackingWorkingSet??(own(original.registerData||{},'packingEditor')||mode!=='MANUAL'?'INDEPENDENT':'BILL');}
  if(isDeepStrictEqual(data,bill.registerData))return;
  const result=await tx.seaBill.updateMany({where:{id,version:bill.version},data:{registerData:data,version:{increment:1}}});fail(result.count===1,'B/L berubah. Muat ulang sebelum menyimpan.',409);
- const saved=await register.get(tx,id);await tx.seaBillRevision.create({data:{billId:id,version:saved.version,action:'TEMPLATE_BILL_DETAILS_UPDATED',createdById:user.id,snapshot:{registerData:saved.registerData}}});await audit(tx,user,'TEMPLATE_BILL_DETAILS_UPDATED','JobOrder',bill.jobId,{seaBillId:id});
+ const saved=await register.get(tx,id);await tx.seaBillRevision.create({data:{billId:id,version:saved.version,action:'TEMPLATE_BILL_DETAILS_UPDATED',createdById:user.id,note:text(entry.bill?.revisionNote,'Revision note',2000,true),snapshot:{registerData:saved.registerData}}});await audit(tx,user,'TEMPLATE_BILL_DETAILS_UPDATED','JobOrder',bill.jobId,{seaBillId:id});
 }
 async function write(tx,user,id,body,prepared){
+ const {journeyIdentity,identityPatch}=await import('../../../shared/shipmentIdentity.mjs');
  const view=composed(tx),before=await journeys.get(view,id);journeys.mutable(before,body.version);
  const active=before.bills.filter(b=>!isTrashed(b));const expected=body.billId?active.filter(b=>b.id===body.billId):active;
  if(prepared)fail(!prepared.input.entryKeys.some(key=>before.bills.some(b=>typeof b.registerData?.templateEntryKey==='string'&&b.registerData.templateEntryKey.toLowerCase()===key.toLowerCase())),'ID rincian B/L ini sudah digunakan. Muat ulang pengiriman.',409);
@@ -83,17 +85,17 @@ async function write(tx,user,id,body,prepared){
  fail(expected.length===body.bills.length&&body.bills.every(e=>expected.some(b=>b.id===e.id)),'Keanggotaan B/L berubah. Muat ulang seluruh pengiriman.',409);
  const originals=new Map();for(const entry of body.bills){const bill=await register.get(view,entry.id);fail(bill.journeyId===id&&!isTrashed(bill)&&bill.version===entry.version,'B/L berubah. Muat ulang sebelum menyimpan.',409);originals.set(entry.id,bill);if(entry.bill||entry.packing||own(entry,'blPackingDraft'))await require('./seaBills').getBill(view,bill.jobId,bill.id,bill.version);if(entry.packing)revisionGuard(bill,entry.packing);}
  const fields=body.journey?journeys.normalize(body.journey,before):null;
- const transition=fields&&['vesselName','voyageNumber','destination','vesselId','voyageId'].some(k=>fields[k]!==before[k]&&(fields[k]??null)!==(before[k]??null));
+ const target=fields&&journeyIdentity(fields,before);
  // Normal B/L service performs lifecycle, operational and revision checks. Only
  // its parent-identity compatibility read sees this explicitly authorized target.
- const childView=transition?new Proxy(view,{get(target,key){if(key!=='shippingJourney')return Reflect.get(target,key);return new Proxy(target.shippingJourney,{get(model,method){if(method!=='findUnique')return Reflect.get(model,method);return async query=>{const row=await model.findUnique(query);return row?.id===id&&!query.include?{...row,...fields}:row;};}});}}):view;
+ const childView=fields?new Proxy(view,{get(target,key){if(key!=='shippingJourney')return Reflect.get(target,key);return new Proxy(target.shippingJourney,{get(model,method){if(method!=='findUnique')return Reflect.get(model,method);return async query=>{const row=await model.findUnique(query);return row?.id===id&&!query.include?{...row,...fields}:row;};}});}}):view;
  for(const entry of body.bills){
   const original=originals.get(entry.id);
   // Source sessions and previewVersion are bound to the original version. Save
   // them first, then reread before register edits; never rewrite proof metadata.
   if(entry.packing)await packing.save(view,user,entry.id,{version:original.version,source:entry.packing.source,draft:entry.packing.draft});
-  const identity=transition?{vesselName:fields.vesselName,voyageNumber:fields.voyageNumber,portOfDischarge:fields.destination,vesselId:fields.vesselId,voyageId:fields.voyageId,revisionNote:'Koreksi identitas pengiriman kapal.'}:{};
-  if(entry.bill||transition){const current=await register.get(view,entry.id);await register.update(childView,user,entry.id,{...identity,...entry.bill,version:current.version});}
+  const identity=target?identityPatch(target,original):{};
+  if(Object.keys(entry.bill||{}).some(key=>key!=='revisionNote')||Object.keys(identity).length){const current=await register.get(view,entry.id);await register.update(childView,user,entry.id,{...identity,...entry.bill,version:current.version});}
   await patchEvidence(view,user,entry.id,entry,original);
   if(entry.packing||entry.bill&&own(entry.bill,'billNumber')&&own(original.registerData||{},'packingEditor'))await packing.verifySavedSource(await register.get(view,entry.id));
  }

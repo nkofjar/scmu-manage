@@ -35,6 +35,7 @@ function fixture(t){
    seaBill:{...bills,updateMany:updateMany('bills',bills),findUnique:async({where})=>billOf(db.bills.find(x=>x.id===where.id)),findFirst:async({where})=>billOf(db.bills.find(r=>where.registerNumber?r.registerNumber===where.registerNumber:where.billNumber?r.id!==where.id?.not&&r.billNumber?.toUpperCase()===where.billNumber.equals.toUpperCase():r.id===where.id&&r.jobId===where.jobId)),findMany:async()=>[]},
    jobOrder:methods('jobs',{status:'OPEN'}),shipment:{...methods('shipments'),findFirst:async({where})=>clone(db.shipments.find(r=>r.id===where.id&&r.jobId===where.jobId)||null)},jobDocument:methods('documents',{status:'PENDING'}),
    company:{findUnique:async()=>({id:'scmu',name:'SCMU',isActive:true,isInternal:true})},
+   vessel:{findUnique:async({where})=>clone((db.vessels||[]).find(row=>row.id===where.id)||null)},voyage:{findUnique:async({where})=>clone((db.voyages||[]).find(row=>row.id===where.id)||null)},
    seaBillFile:{...methods('files'),findMany:async({where})=>db.files.filter(f=>where.filename.in.includes(f.filename)).map(f=>({...f,bill:db.bills.find(b=>b.id===f.billId)}))},
    packingList:{findMany:async()=>[]},seaBillCargo:{findMany:async()=>[]},seaBillRevision:methods('revisions'),activityLog:methods('logs'),
    bLImportSession:{...methods('sessions'),delete:async({where})=>{const at=db.sessions.findIndex(s=>s.id===where.id);assert.notEqual(at,-1);db.sessions.splice(at,1);}},
@@ -145,7 +146,7 @@ test('blank-parent active-key collision rejects without creating children',async
 });
 test('appended children inherit authoritative master IDs and validate links',async t=>{
  const f=fixture(t);Object.assign(f.state.journeys[0],{vesselId:'vessel',voyageId:'voyage'});const links=require('../src/services/vessels');let seen=[];t.mock.method(links,'links',async(tx,body)=>{seen.push(clone(body));assert.equal(body.vesselId,'vessel');assert.equal(body.voyageId,'voyage');return {vesselId:body.vesselId,voyageId:body.voyageId};});const body=f.command();body.newBills=[appendRow()];const r=await f.save(body);assert.equal(r.bills[2].vesselId,'vessel');assert.equal(r.bills[2].voyageId,'voyage');assert.equal(seen.length,1);
- const before=clone(f.state),next=f.command();next.newBills=[appendRow()];t.mock.method(links,'links',async()=>{throw Object.assign(Error('inactive voyage'),{status:409});});await assert.rejects(()=>f.save(next),/inactive voyage/);assert.deepEqual(f.state,before);
+ const before=clone(f.state),next=f.command();next.newBills=[appendRow()];links.links.mock.restore();t.mock.method(links,'links',async()=>{throw Object.assign(Error('inactive voyage'),{status:409});});await assert.rejects(()=>f.save(next),/inactive voyage/);assert.deepEqual(f.state,before);
 });
 test('own null or malformed packing cannot be silently replaced without explicit command',async t=>{
  const f=fixture(t);delete f.state.bills[0].registerData.partnerPackingDocument;
@@ -176,4 +177,84 @@ test('reused append identity rejects before any existing mutation or audit attem
 });
 test('definite rollback rejects are distinguished from lost commit acknowledgements',async t=>{
  const f=fixture(t);await assert.rejects(()=>f.save({...f.command(),version:4}),e=>e.templateEditorRejected===true);const body=f.command();body.journey={origin:'Committed'};f.flags.loseAck=true;await assert.rejects(()=>f.save(body),e=>e.templateEditorRejected===undefined);assert.equal(f.state.journeys[0].data.origin,'Committed');
+});
+
+async function approvedModel(t,prepare=()=>{}){
+ const f=fixture(t);prepare(f.state);
+ for(const bill of f.state.bills){bill.documentKind='BILL_OF_LADING';bill.approvedSnapshot=clone(require('../src/services/seaBills').contentSnapshot(await prisma.seaBill.findUnique({where:{id:bill.id}})));bill.internalStatus='SEA_CHECKED';}
+ const model=await import('../../frontend/src/pages/Shipments/savedShipmentModel.mjs');
+ const base=await f.read(),local=model.hydrateTemplate(base);
+ return {f,model,base,local};
+}
+for(const [name,parent,children,target] of [
+ ['padded parent and children','  Ship  ',['  Ship  ','  Ship  '],'Ship'],
+ ['padded parent with clean child','  Ship  ',['  Ship  ','Ship'],'Ship'],
+ ['clean parent with padded child','Ship',['  Ship  ','Ship'],'Ship'],
+ ['blank parent acquires already matching children',null,['Ship','Ship'],'Ship'],
+ ['real identity change','Ship',['Ship','New ship'],'New ship'],
+])test(`revision contract: ${name}`,async t=>{
+ const {f,model,base,local}=await approvedModel(t,state=>{state.journeys[0].vesselName=parent;state.bills.forEach((b,i)=>b.vesselName=children[i]);});
+ local.journey.vesselName=target;
+ const changed=base.bills.filter(b=>b.vesselName!==target).map(b=>b.id),before=clone(f.state);
+ const without=model.templateCommand(base,local);
+ if(changed.length){await assert.rejects(()=>f.save(without),{status:422});assert.deepEqual(f.state,before);}
+ local.bills.forEach(row=>{row.revisionNote='User correction '+row.key;});
+ const command=model.templateCommand(base,local),saved=await f.save(command);
+ assert.equal(model.matchesTemplateWrite(saved,base,command,local),true,'PUT receipt');
+ assert.equal(model.matchesTemplateWrite(await f.read(),base,command,local),true,'GET readback');
+ for(const old of before.bills){const fresh=f.state.bills.find(b=>b.id===old.id),history=f.state.revisions.filter(r=>r.billId===old.id);
+  if(changed.includes(old.id)){assert.equal(fresh.vesselName,target);assert(fresh.version>old.version);assert.equal(history.length,1);assert.equal(history[0].note,'User correction '+old.id);assert.equal(fresh.internalStatus,'SEA_UNCHECKED');assert(!Object.hasOwn(history[0].snapshot,'revisionNote'));}
+  else {assert.deepEqual(fresh,old,'unchanged child stays byte-for-byte intact');assert.equal(history.length,0);}
+ }
+ const reopened=await f.read(),again=model.templateCommand(reopened,model.hydrateTemplate(reopened)),oldBills=clone(f.state.bills),oldHistory=clone(f.state.revisions);
+ await f.save(again);assert.deepEqual(f.state.bills,oldBills,'no phantom update after reopen');assert.deepEqual(f.state.revisions,oldHistory);
+});
+test('revision contract: direct approved correction requires user reason, rejects invalid reasons and verifies audit',async t=>{
+ const {f,model,base,local}=await approvedModel(t);local.bills[0].fields.consigneeName='Corrected buyer';
+ const before=clone(f.state);
+ for(const reason of ['', '   ', 'x'.repeat(2001)]){local.bills[0].revisionNote=reason;await assert.rejects(async()=>f.save(model.templateCommand(base,local)));assert.deepEqual(f.state,before);}
+ local.bills[0].revisionNote='  Buyer corrected from original  ';
+ const command=model.templateCommand(base,local),saved=await f.save(command);
+ assert.equal(model.matchesTemplateWrite(saved,base,command,local),true);assert.equal(saved.bills[0].history[0].note,'Buyer corrected from original');assert.equal(saved.bills[0].revisionNote,undefined);
+ assert.deepEqual(f.state.bills[1],before.bills[1]);
+});
+for(const [parentKey,childKey,target] of [['voyageNumber','voyageNumber','01'],['destination','portOfDischarge','Port']])test(`revision contract: ${parentKey} uses historical child values`,async t=>{
+ const {f,model,base,local}=await approvedModel(t,state=>{state.journeys[0][parentKey]='  '+target+'  ';state.bills[0][childKey]='  '+target+'  ';});
+ const before=clone(f.state),without=model.templateCommand(base,local);
+ await assert.rejects(()=>f.save(without),{status:422});assert.deepEqual(f.state,before);
+ local.bills[0].revisionNote='Correct '+parentKey;local.bills[1].revisionNote='Must not revise matching child';
+ const command=model.templateCommand(base,local),saved=await f.save(command);
+ assert.equal(model.matchesTemplateWrite(saved,base,command,local),true);assert.equal(model.matchesTemplateWrite(await f.read(),base,command,local),true);
+ assert.equal(f.state.bills[0][childKey],target);assert.equal(f.state.revisions[0].note,'Correct '+parentKey);assert.deepEqual(f.state.bills[1],before.bills[1]);
+});
+test('revision contract: real master IDs change only the affected child using validated links',async t=>{
+ const {f,model,base,local}=await approvedModel(t,state=>{
+  state.vessels=['old','new'].map(id=>({id,name:'Ship',normalizedName:'SHIP',isActive:true,aliases:[]}));
+  state.voyages=['old-voyage','new-voyage'].map((id,i)=>({id,vesselId:i?'new':'old',normalizedNumber:'01',period:'2026-12',isActive:true}));
+  Object.assign(state.journeys[0],{vesselId:'new',voyageId:'new-voyage'});
+  state.bills.forEach((bill,i)=>Object.assign(bill,{vesselId:i?'new':'old',voyageId:i?'new-voyage':'old-voyage',documentKind:'BILL_OF_LADING'}));
+ });
+ const before=clone(f.state);local.bills[0].revisionNote='Correct master link';
+ const command=model.templateCommand(base,local),saved=await f.save(command);
+ assert.equal(saved.bills[0].vesselId,'new');assert.equal(saved.bills[0].voyageId,'new-voyage');assert.equal(f.state.revisions[0].note,'Correct master link');
+ assert.deepEqual(f.state.bills[1],before.bills[1]);assert.equal(model.matchesTemplateWrite(saved,base,command,local),true);assert.equal(model.matchesTemplateWrite(await f.read(),base,command,local),true);
+ const wrong=clone(saved);wrong.bills[0].voyageId='old-voyage';assert.equal(model.matchesTemplateWrite(wrong,base,command,local),false,'receipt checks implicit identity targets');
+});
+test('revision contract: missing reason on later child rolls back earlier child and its history',async t=>{
+ const {f,model,base,local}=await approvedModel(t);local.journey.vesselName='Corrected ship';local.bills[0].revisionNote='First reason';
+ const before=clone(f.state);await assert.rejects(()=>f.save(model.templateCommand(base,local)),{status:422});assert.deepEqual(f.state,before);
+});
+test('revision contract: unchanged blank parent never clears populated child identities or links',async t=>{
+ const {f,model,base,local}=await approvedModel(t,state=>{
+  Object.assign(state.journeys[0],{vesselName:null,voyageNumber:null,destination:null});
+  Object.assign(state.bills[0],{vesselId:'retained-vessel',voyageId:'retained-voyage'});
+ });
+ local.deadlines.emptyReturnDue='2026-12-15';const before=clone(f.state.bills),command=model.templateCommand(base,local),saved=await f.save(command);
+ assert.deepEqual(f.state.bills,before);assert.equal(f.state.revisions.length,0);assert.equal(model.matchesTemplateWrite(saved,base,command,local),true);assert.equal(model.matchesTemplateWrite(await f.read(),base,command,local),true);
+});
+test('revision contract: independent cargo-only correction retains reason on evidence history and verifies',async t=>{
+ const {f,model,base,local}=await approvedModel(t);local.bills[0]=model.changeTemplateOperations(local.bills[0],{...local.bills[0].operations,sender:'Corrected cargo sender'});local.bills[0].revisionNote='Correct cargo sender';
+ const before=clone(f.state.bills),command=model.templateCommand(base,local),saved=await f.save(command);
+ assert.equal(model.matchesTemplateWrite(saved,base,command,local),true);assert.equal(model.matchesTemplateWrite(await f.read(),base,command,local),true);
+ assert.equal(f.state.revisions.find(r=>r.billId==='a').note,'Correct cargo sender');assert.equal(saved.bills[0].internalStatus,before[0].internalStatus);assert.deepEqual(f.state.bills[1],before[1]);
 });

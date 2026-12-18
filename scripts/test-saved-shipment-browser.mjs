@@ -45,6 +45,7 @@ function syntheticApi(sourceFixtures){
   const revision='328ca301-44ac-4e15-8828-55f5a531e279';
   const packing={sender:'PL sender A',groups:[{recipient:'PL recipient A',containerNumber:'PL-ONLY-A',seal:'PL-SEAL-A',containerType:'20GP',items:[{description:'Partner cargo A',quantity:7,unit:'BOX'}]}]};
   const seed={journey:{id:ids.journey,version:11,vesselName:'Fixture vessel',voyageNumber:'37/26',period:'2026-10',origin:'Fixture origin',destination:'Fixture destination',departureDate:'2026-10-14',arrivalDate:'2026-10-16'},scope:{billId:null},deadlines:{etaDate:'2026-10-16',storageUntil:'2026-10-18',demurrageFrom:'2026-10-19',emptyReturnDue:'2026-10-24'},legacyDeadlines:[],bills:['a','b'].map((key,index)=>({id:ids[key],jobId:'synthetic-job-'+key,journeyId:ids.journey,version:4+index,billNumber:'BL-'+key.toUpperCase(),shipperName:'Operational sender '+key.toUpperCase(),consigneeName:'Operational recipient '+key.toUpperCase(),containers:[{id:'operational-container-'+key,number:'OPS-'+key.toUpperCase(),seal:'OPS-SEAL-'+key.toUpperCase(),size:'40',containerType:'40HC',goodsDescription:'Operational cargo '+key.toUpperCase(),status:'PENDING',notes:'Preserve hidden note '+key}],files:[],registerData:index===0?{packingEditor:{...clone(packing),revision,source:{mode:'MANUAL'}}}:{}}))};
+  for(const bill of seed.bills)Object.assign(bill,{vesselName:seed.journey.vesselName,voyageNumber:seed.journey.voyageNumber,portOfDischarge:seed.journey.destination});
   const state=globalThis.savedFixture={ids,seed,sourceFixtures,sources:new Map(),originals:new Map(),calls:[],forbidden:[],saved:0,closed:0,behavior:'success',readFailure:false,db:clone(seed)};
   state.reset=()=>{state.db=clone(seed);state.behavior='success';state.readFailure=false;state.saved=0;state.closed=0;state.sources.clear();state.originals.clear();};
   const error=(status,message)=>Object.assign(Error(message),{response:{status,data:{message}}});
@@ -75,7 +76,8 @@ function syntheticApi(sourceFixtures){
       for(const entry of body.bills){
         const row=state.db.bills.find(item=>item.id===entry.id);
         if(row.version!==entry.version)throw Error('Incorrect bill version');
-        if(entry.bill)Object.assign(row,clone(entry.bill));
+        if(entry.bill){const {revisionNote,...fields}=clone(entry.bill);Object.assign(row,fields);if(revisionNote)(row.history??=[]).push({action:'SEA_BILL_UPDATED',version:row.version+1,note:revisionNote});}
+        if(body.journey)Object.assign(row,{vesselName:body.journey.vesselName,voyageNumber:body.journey.voyageNumber,portOfDischarge:body.journey.destination});
         if(entry.blPackingDraft)row.registerData.detachedBlPackingDraft=clone(entry.blPackingDraft);
         if(entry.packing){
           if(entry.packing.baseRevision!==(row.registerData.packingEditor?.revision??null))throw Error('Incorrect packing base revision');

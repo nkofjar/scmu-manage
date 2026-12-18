@@ -1,5 +1,6 @@
 import {cleanDraft,editableDraft,editorRevision,initialEditor,invalidQuantity,legacyPackingOnly,savedReceipt,validExtraction,writeSource} from '../BL/packingListEditorModel.mjs';
 import {isShipmentUuid,manualJourneyFields,manualShipmentPayload} from '../BL/manualShipmentModel.mjs';
+import {journeyIdentity,identityPatch} from '../../../../shared/shipmentIdentity.mjs';
 
 const list=value=>Array.isArray(value)?value:[];
 const string=value=>value==null?'':String(value);
@@ -48,7 +49,7 @@ export function hydrateTemplate(value){
     bills:value.bills.map(bill=>{
       const initial=initialEditor(bill),independent=independentFor(bill),packingInvalid=ownPacking(bill)&&!savedReceipt(bill);
       const operations=operationsFor(bill);
-      return {key:bill.id,base:bill,fields:Object.fromEntries(['billNumber','shipperName','consigneeName'].map(key=>[key,string(bill[key])])),
+      return {key:bill.id,base:bill,revisionNote:'',fields:Object.fromEntries(['billNumber','shipperName','consigneeName'].map(key=>[key,string(bill[key])])),
         operations,packing:independent?initial.draft:operations,source:initial.saved?initial.source:{mode:'MANUAL'},independent,
         legacy:legacyPackingOnly(bill),packingInvalid,packingReplacement:false,packingTouched:false,operationsTouched:false,sourceIssues:[]};
     })};
@@ -84,12 +85,18 @@ export function templateCommand(envelope,draft){
     const original=envelope.bills.find(bill=>bill.id===row.base.id);
     if(!original||original.version!==row.base.version||billId&&original.id!==billId)throw Error('B/L tidak tersedia pada pengiriman ini.');
     const patch=Object.fromEntries(Object.entries(row.fields).filter(([key,value])=>nullable(value)!==(original[key]??null)).map(([key,value])=>[key,nullable(value)]));
-    if(row.operationsTouched)patch.containers=containersOf(row);
+    if(row.operationsTouched){const containers=containersOf(row);if(!containersMatch(original.containers,containers))patch.containers=containers;}
+    const identity=!billId?identityPatch(journeyIdentity(draft.journey,envelope.journey),original):{};
+
     const result={id:original.id,version:original.version,...(Object.keys(patch).length?{bill:patch}:{})};
     // Detaching a BILL working set must retain its current cargo even when the
     // upload did not edit any operational container identities.
     const detachingBillPacking=row.packingTouched&&row.independent&&!independentFor(original);
-    if(row.independent&&(row.operationsTouched||detachingBillPacking)){validatePacking(row.operations);result.blPackingDraft=cleanDraft(row.operations);}
+    if(row.independent&&(row.operationsTouched||detachingBillPacking)){validatePacking(row.operations);const details=cleanDraft(row.operations);if(!same(details,original.registerData?.detachedBlPackingDraft))result.blPackingDraft=details;}
+    if(nullable(row.revisionNote)&&(Object.keys(patch).length||Object.keys(identity).length||result.blPackingDraft)){
+      if(nullable(row.revisionNote).length>2000)throw Error('Alasan revisi maksimal 2000 karakter.');
+      result.bill={...patch,revisionNote:nullable(row.revisionNote)};
+    }
     if(row.packingTouched){
       if(ownPacking(original)&&!savedReceipt(original)&&!row.packingReplacement)throw Error('Metadata Packing List tidak valid. Unggah sumber atau reset secara eksplisit.');
       validatePacking(row.packing);
@@ -195,10 +202,16 @@ export function matchesTemplateWrite(value,base,command,submitted){
   for(const entry of command.bills){
     const fresh=value.bills.find(row=>row.id===entry.id),old=base.bills.find(row=>row.id===entry.id);
     if(!fresh||!old||fresh.jobId!==old.jobId||fresh.version<entry.version)return false;
+    if(command.journey){
+      const target=journeyIdentity(command.journey,base.journey),changes=identityPatch(target,old);
+      if(Object.entries(target).some(([key,wanted])=>(fresh[key]??null)!==wanted)||Object.keys(changes).length&&fresh.version<=old.version)return false;
+    }
     if((entry.bill||entry.packing||entry.blPackingDraft)&&fresh.version<=entry.version)return false;
     for(const [key,wanted] of Object.entries(entry.bill||{})){
       if(key==='containers'){
         if(!containersMatch(fresh.containers,wanted))return false;
+      }else if(key==='revisionNote'){
+        if(!list(fresh.history).some(revision=>revision.version>old.version&&revision.note===wanted))return false;
       }else if(!equalText(fresh[key],wanted))return false;
     }
     if(entry.packing){
